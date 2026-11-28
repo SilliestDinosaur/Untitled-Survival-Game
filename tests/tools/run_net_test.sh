@@ -17,7 +17,9 @@ if [ -n "$LAG" ]; then
   relay_pid=$!
   join="127.0.0.1:24690"
 fi
-sleep 8
+# Wait for the host to be up and hosting (not a fixed time: on a busy machine its world takes a while to build).
+for i in $(seq 120); do grep -aq "HOST lan code:" "$host_log" && break; sleep 1; done
+sleep 1
 if [ -n "$RELAY" ]; then   # join by the host's code on the meeting server
   for i in $(seq 60); do grep -aq "HOST relay code:" "$host_log" && break; sleep 1; done
   join=$(grep -a "HOST relay code:" "$host_log" | head -1 | sed 's/.*: //')
