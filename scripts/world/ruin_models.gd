@@ -1,7 +1,8 @@
 class_name RuinModels
 extends Node3D
-## Builds the island's ruins (see Ruins): overgrown temples and watchtowers, each laid out and worn down its own way
-## from its seed, so no two are alike. Real stone blocks in courses (not painted-on lines), moss on what faces the
+## Builds the island's ruins (see Ruins): overgrown temples you go into (a crypt in the base, rooms under a roof, a
+## sanctum on top) and watchtowers you climb (a stair inside, floors, a battlemented lookout), each laid out and worn
+## down its own way from its seed, so no two are alike. Real stone blocks in courses (not painted-on lines), moss on what faces the
 ## sky in damp country, rubble round about. One painted mesh each, box colliders for what you can stand on or bump
 ## into, and a chest (Interact: see GameActions.open_cache).
 ##
@@ -24,6 +25,7 @@ var _blen := Vector2(0.6, 1.15)
 var _rough := false
 var _arch := false
 var _round_cols := true
+var _dim := 1.0   ## how much open sky the stones being laid see (their vertex alpha: the painted shader's sky_seen)
 
 
 func build(list: Array) -> void:
@@ -44,12 +46,19 @@ func build(list: Array) -> void:
 		var kit := MeshKit.new(int(ru.seed))
 		var chest: Transform3D
 		if ru.kind == "temple":
-			# Mostly a walk-in complex of rooms and corridors; now and then an open temple on its plinth.
-			chest = _temple(kit, ru.size, rng) if rng.randf() < 0.12 else _complex(kit, ru, rng)
+			# Mostly an enclosed temple to go into (rooms, a crypt below, a sanctum on the roof); now and then the
+			# open ruin of one (walls round courts, no roof left), or an old temple on its plinth.
+			var pick := rng.randf()
+			if pick < 0.08:
+				chest = _temple(kit, ru.size, rng)
+			elif pick < 0.22:
+				chest = _complex(kit, ru, rng)
+			else:
+				chest = _temple_hall(kit, ru, rng)
 		elif ru.get("fort", false):
 			chest = _fort(kit, ru, rng)
 		else:
-			chest = _tower(kit, ru.size, rng)
+			chest = _watchtower(kit, ru.size, rng)
 		_chest(kit, chest, i)
 		var mi := MeshInstance3D.new()
 		mi.mesh = kit.commit(_mat)
@@ -129,8 +138,12 @@ func _ground_span(hw: float, hd: float, c := Vector2.ZERO) -> Vector2:
 func _block(kit: MeshKit, size: Vector3, xf: Transform3D, col: Color, moss := 0.0) -> void:
 	var c := col
 	var top := col.lerp(_moss, clampf(moss, 0.0, 0.85))
+	c.a = _dim
+	top.a = _dim
+	# (The colour is asked for at each corner already placed: its top corners are the ones above the middle.)
+	var mid_y := xf.origin.y
 	kit.add_primitive(_box, Transform3D(xf.basis.scaled_local(size), xf.origin), c, 0.0, 0.05, null,
-		func(p: Vector3) -> Color: return top if p.y > 0.0 else c)
+		func(p: Vector3) -> Color: return top if p.y > mid_y + 0.01 else c)
 
 
 ## A stone's colour: the stone, a little lighter or darker block by block.
@@ -629,7 +642,7 @@ func _complex(kit: MeshKit, ru: Dictionary, rng: RandomNumberGenerator) -> Trans
 
 ## A stair room's roof terrace: a stair up along one long wall inside it, and slabs over the rest (an opening above
 ## the stair). Returns where a chest stands on top.
-func _terrace(kit: MeshKit, rng: RandomNumberGenerator, r: Rect2i, at: Callable, cell: float, thick: float, floor_y: float, wall_h: float) -> Transform3D:
+func _terrace(kit: MeshKit, rng: RandomNumberGenerator, r: Rect2i, at: Callable, cell: float, thick: float, floor_y: float, wall_h: float, keep_clear: Variant = null) -> Transform3D:
 	var lo: Vector2 = at.call(r.position.x, r.position.y) + Vector2(thick * 0.5, thick * 0.5)
 	var hi: Vector2 = at.call(r.end.x, r.end.y) - Vector2(thick * 0.5, thick * 0.5)
 	var along_x := hi.x - lo.x >= hi.y - lo.y
@@ -638,11 +651,31 @@ func _terrace(kit: MeshKit, rng: RandomNumberGenerator, r: Rect2i, at: Callable,
 	var steps := ceili(top / 0.3)
 	var run := minf(0.42, (length - 0.6) / steps)
 	var width := 1.1
+	# Laid out against the low-side wall climbing from the low end, then mirrored (across the room, end for end) as
+	# need be to keep it clear of `keep_clear` (a doorway: not a stair straight in front of you as you come in).
+	var mid := (lo + hi) * 0.5
+	var mx := false
+	var mz := false
+	if keep_clear != null:
+		var kc: Vector2 = keep_clear
+		var a0 := Vector2(lo.x + 0.3, lo.y + width * 0.5) if along_x else Vector2(lo.x + width * 0.5, lo.y + 0.3)
+		var a1 := a0 + (Vector2(steps * run, 0) if along_x else Vector2(0, steps * run))
+		var best := -1.0
+		for f in 4:
+			var fx := f % 2 == 1
+			var fz := f >= 2
+			var m := func(v: Vector2) -> Vector2: return Vector2(2.0 * mid.x - v.x if fx else v.x, 2.0 * mid.y - v.y if fz else v.y)
+			var d := Geometry2D.get_closest_point_to_segment(kc, m.call(a0), m.call(a1)).distance_to(kc)
+			if d > best + 0.01:
+				best = d
+				mx = fx
+				mz = fz
+	var mir := func(v: Vector2) -> Vector2: return Vector2(2.0 * mid.x - v.x if mx else v.x, 2.0 * mid.y - v.y if mz else v.y)
 	# The stair, against the room's low-side wall, climbing from one end.
 	for k in steps:
 		var y := minf((k + 1) * top / steps, top)
 		var d := 0.3 + (k + 0.5) * run
-		var p := Vector2(lo.x + d, lo.y + width * 0.5) if along_x else Vector2(lo.x + width * 0.5, lo.y + d)
+		var p: Vector2 = mir.call(Vector2(lo.x + d, lo.y + width * 0.5) if along_x else Vector2(lo.x + width * 0.5, lo.y + d))
 		var size := Vector3(run + 0.01, y, width) if along_x else Vector3(width, y, run + 0.01)
 		var xf := Transform3D(Basis(), Vector3(p.x, floor_y + y * 0.5, p.y))
 		_block(kit, size, xf, _shade(rng), _mossy * 0.4)
@@ -661,11 +694,11 @@ func _terrace(kit: MeshKit, rng: RandomNumberGenerator, r: Rect2i, at: Callable,
 		var sz: Vector2 = pc[1]
 		if sz.x < 0.3 or sz.y < 0.3:
 			continue
-		var c: Vector2 = pc[0]
+		var c: Vector2 = mir.call(pc[0])
 		var xf := Transform3D(Basis(), Vector3(c.x, y_top + 0.15, c.y))
 		_block(kit, Vector3(sz.x + thick * 0.5, 0.3, sz.y + thick * 0.5), xf, _stone.lightened(0.03), _mossy)
 		_solid(Vector3(sz.x + thick * 0.5, 0.3, sz.y + thick * 0.5), xf)
-	var far := Vector2(hi.x - 1.2, (lo.y + hi.y) * 0.5 + 0.4) if along_x else Vector2((lo.x + hi.x) * 0.5 + 0.4, hi.y - 1.2)
+	var far: Vector2 = mir.call(Vector2(hi.x - 1.2, (lo.y + hi.y) * 0.5 + 0.4) if along_x else Vector2((lo.x + hi.x) * 0.5 + 0.4, hi.y - 1.2))
 	return Transform3D(Basis(), Vector3(far.x, y_top + 0.3, far.y))
 
 
@@ -739,8 +772,8 @@ func _fort(kit: MeshKit, ru: Dictionary, rng: RandomNumberGenerator) -> Transfor
 		var a: Vector2 = ta[0]
 		var b: Vector2 = tb[0]
 		var dir := (b - a).normalized()
-		var p0 := a + dir * (float(ta[1]) - 0.3)
-		var p1 := b - dir * (float(tb[1]) - 0.3)
+		var p0 := a + dir * (tower_radius(float(ta[1])) - 0.3)
+		var p1 := b - dir * (tower_radius(float(tb[1])) - 0.3)
 		var lo := 1e9
 		var hi := -1e9
 		for t in 9:
@@ -760,7 +793,7 @@ func _fort(kit: MeshKit, ru: Dictionary, rng: RandomNumberGenerator) -> Transfor
 		_wall(kit, rng, p0, p1, base, (hi - base) + wall_h, thick, ops, 2.4, rng.randf_range(0.4, 0.8))
 	for k in n:
 		var t: Array = towers[k]
-		var res := _tower(kit, Vector2(t[1], t[2]), rng, t[0], k == 0 or rng.randf() < 0.3, 1 if t[3] else 0)
+		var res := _watchtower(kit, Vector2(t[1], t[2]), rng, t[0], k == 0 or rng.randf() < 0.3, 1 if t[3] else 0, Vector2.ZERO)
 		if k == 0:
 			_rubble(kit, rng, Vector2.ZERO, float(des.span) * 0.7, rng.randi_range(8, 16))
 			if rng.randf() < 0.6:   # a well in the yard
@@ -776,126 +809,6 @@ func _fort(kit: MeshKit, ru: Dictionary, rng: RandomNumberGenerator) -> Transfor
 
 
 # --- Watchtowers --------------------------------------------------------------------------------
-
-## A watchtower on a rise, round or square, a stair winding up its outside to a crenellated top. Returns where its
-## chest stands (on the top).
-func _tower(kit: MeshKit, dims: Vector2, rng: RandomNumberGenerator, c := Vector2.ZERO, with_stair := true, shape := -1) -> Transform3D:
-	var radius := dims.x
-	var height := dims.y
-	var round_body := rng.randf() < 0.6 if shape < 0 else shape == 1
-	var o3 := Vector3(c.x, 0, c.y)
-	var span := _ground_span(radius + 1.6, radius + 1.6, c)
-	var foot := span.x - 0.6
-	var base := span.y + 0.5          # the top of the batter (the sloping skirt round its foot)
-	var top := base + height          # the walk on top
-	var core_col := _stone.darkened(0.55)   # what shows through a gap: the shadowed inside
-	# The skirt: a wider, battered course from below the ground up to the base.
-	if round_body:
-		kit.add_primitive(MeshKit.cylinder(radius + 0.12, radius + 0.45, base - foot, 20), Transform3D(Basis(), o3 + Vector3(0, (base + foot) * 0.5, 0)), _stone.darkened(0.08), 0.0, 0.06)
-	else:
-		_block(kit, Vector3(radius * 2.0 + 0.6, base - foot, radius * 2.0 + 0.6), Transform3D(Basis(), o3 + Vector3(0, (base + foot) * 0.5, 0)), _stone.darkened(0.08), _mossy * 0.4)
-	# The core (dark: it's what you see through a gap), with the facing stones round it.
-	var core_r := radius - 0.32
-	if round_body:
-		kit.add_primitive(MeshKit.cylinder(core_r, core_r, top - base + 0.02, 16), Transform3D(Basis(), o3 + Vector3(0, (top + base) * 0.5, 0)), core_col, 0.0, 0.0)
-	else:
-		_block(kit, Vector3(core_r * 2.0, top - base + 0.02, core_r * 2.0), Transform3D(Basis(), o3 + Vector3(0, (top + base) * 0.5, 0)), core_col)
-	var course := _course
-	var courses := int(height / course)
-	var door_a := rng.randf() * TAU                  # which way the door faces
-	var bite_a := rng.randf() * TAU                  # where the top has crumbled away
-	var bite_w := rng.randf_range(0.5, 1.2)
-	var slits: Array = []
-	for k in rng.randi_range(3, 6):
-		slits.append([rng.randf() * TAU, rng.randi_range(4, maxi(courses - 4, 5))])
-	for row in courses:
-		var y0 := base + row * course
-		var bite_depth := clampi(courses - row, 0, 99)
-		if round_body:
-			var n := maxi(8, roundi(TAU * radius / ((_blen.x + _blen.y) * 0.5)))
-			var off := (0.5 if row % 2 == 1 else 0.0) * TAU / n
-			for i in n:
-				var a := off + TAU * i / n
-				if _gap(a, row, courses, door_a, bite_a, bite_w, bite_depth, slits, rng):
-					continue
-				var arc := TAU * radius / n
-				var p := Vector3(cos(a), 0, sin(a)) * (radius - 0.16)
-				_block(kit, Vector3(0.36, course - 0.02, arc * 1.04), Transform3D(Basis(Vector3.UP, -a), o3 + p + Vector3(0, y0 + course * 0.5, 0)), _shade(rng), _mossy * 0.35 if row == courses - 1 else 0.0)
-		else:
-			for side in 4:
-				var s := -radius + (_blen.x * 0.6 if row % 2 == 1 else 0.0)
-				while s < radius - 0.05:
-					var e := minf(s + rng.randf_range(_blen.x, _blen.y), radius)
-					if radius - e < 0.3:
-						e = radius
-					var mid := (s + e) * 0.5
-					s = e
-					var n2 := Vector2(0, -1).rotated(side * PI * 0.5)
-					var t2 := Vector2(1, 0).rotated(side * PI * 0.5)
-					var p2 := n2 * (radius - 0.16) + t2 * mid
-					var a := atan2(p2.y, p2.x)
-					if _gap(a, row, courses, door_a, bite_a, bite_w, bite_depth, slits, rng):
-						continue
-					_block(kit, Vector3(e - (mid * 2.0 - e) - 0.03, course - 0.02, 0.36), Transform3D(Basis(Vector3.UP, -side * PI * 0.5), o3 + Vector3(p2.x, y0 + course * 0.5, p2.y)), _shade(rng), _mossy * 0.35 if row == courses - 1 else 0.0)
-	# The body you bump into (and the top you stand on).
-	if round_body:
-		var cs := CollisionShape3D.new()
-		var cyl := CylinderShape3D.new()
-		cyl.radius = radius
-		cyl.height = top - foot
-		cs.shape = cyl
-		cs.position = o3 + Vector3(0, (top + foot) * 0.5, 0)
-		_shapes.add_child(cs)
-	else:
-		_solid(Vector3(radius * 2.0, top - foot, radius * 2.0), Transform3D(Basis(), o3 + Vector3(0, (top + foot) * 0.5, 0)))
-	# The stair: stone treads stuck out of the wall, winding up from the foot to the top.
-	var turn := 1.0 if rng.randf() < 0.5 else -1.0
-	var rise := 0.28
-	var tread_r := radius + 0.55
-	# Along the outside, measured in metres (round the circle, or round the square's sides).
-	var s0 := (door_a + turn * 0.9) * tread_r if round_body else _square_s(door_a + turn * 0.9, tread_r)
-	var p0 := _tread_at(round_body, s0, tread_r)
-	var ground0 := _gy(c.x + p0[0].x, c.y + p0[0].y)
-	var steps := ceili((top - ground0) / rise) if with_stair else 0
-	var end_a := door_a + PI
-	for k in steps:
-		var at: Array = _tread_at(round_body, s0 + turn * k * 0.44, tread_r)
-		var p2: Vector2 = at[0]
-		var out: Vector2 = at[1]
-		end_a = atan2(p2.y, p2.x)
-		var y := minf(ground0 + (k + 1) * rise, top)
-		var g := _gy(c.x + p2.x, c.y + p2.y)
-		var bottom := y - 0.3 if y - 0.3 > g + 0.6 else g - 0.3   # low ones are solid to the ground
-		var xf := Transform3D(Basis(Vector3.UP, -atan2(out.y, out.x)), o3 + Vector3(p2.x, (y + bottom) * 0.5, p2.y))
-		_block(kit, Vector3(1.1, y - bottom, 0.5), xf, _shade(rng), _mossy * 0.5)
-		_solid(Vector3(1.1, y - bottom, 0.5), xf)
-	var step_a := 0.44 / tread_r
-	# Battlements round the top, open where the stair comes up (and fallen in places).
-	var n3 := maxi(8, roundi(TAU * radius / 1.1))
-	for i in n3:
-		var a := TAU * i / n3
-		if with_stair and absf(angle_difference(a, end_a + turn * step_a)) < 0.55:
-			continue   # the way in from the stair
-		if absf(angle_difference(a, bite_a)) < bite_w * 0.6 or i % 2 == 1 or rng.randf() < 0.2:
-			continue
-		var p: Vector3
-		if round_body:
-			p = Vector3(cos(a), 0, sin(a)) * (radius - 0.2)
-		else:
-			var d := Vector2(cos(a), sin(a))
-			d /= maxf(absf(d.x), absf(d.y))
-			p = Vector3(d.x, 0, d.y) * (radius - 0.2)
-		var h := rng.randf_range(0.6, 0.85)
-		var xf := Transform3D(Basis(Vector3.UP, -a), o3 + p + Vector3(0, top + h * 0.5, 0))
-		_block(kit, Vector3(0.4, h, 0.75), xf, _shade(rng), _mossy)
-		_solid(Vector3(0.4, h, 0.75), xf)
-	# A cap of slabs on the walk (the core's top shows between), and what's fallen off it below.
-	_block(kit, Vector3(core_r * (1.6 if round_body else 2.0), 0.08, core_r * (1.6 if round_body else 2.0)), Transform3D(Basis(Vector3.UP, rng.randf() * 0.3), o3 + Vector3(0, top + 0.04, 0)), _stone.lightened(0.04), _mossy * 0.7)
-	_rubble(kit, rng, c + Vector2(cos(bite_a), sin(bite_a)) * (radius + 1.5), 2.5, rng.randi_range(6, 10))
-	_rubble(kit, rng, c, radius + 3.5, rng.randi_range(4, 8))
-	var chest_a := end_a + PI
-	return Transform3D(Basis(Vector3.UP, -chest_a + PI * 0.5), o3 + Vector3(cos(chest_a), 0, sin(chest_a)) * radius * 0.35 + Vector3(0, top + 0.08, 0))
-
 
 ## A stair tread's place `s` metres round the outside of the tower (round: a circle of radius r; square: a square
 ## of half-size r), and the way out from the wall there: [Vector2 position, Vector2 outward].
@@ -914,32 +827,883 @@ func _tread_at(round_body: bool, s: float, r: float) -> Array:
 	return [o * r + along * t, o]
 
 
-## How far round the square (see _tread_at) the point at angle `a` is.
-func _square_s(a: float, r: float) -> float:
-	var d := Vector2(cos(a), sin(a))
-	d /= maxf(absf(d.x), absf(d.y))
-	var k := 0
-	if absf(d.x) >= absf(d.y):
-		k = 0 if d.x > 0.0 else 2
+# --- Enclosed temples ---------------------------------------------------------------------------
+
+## A temple you go into, like the old stepped temples swallowed by jungle: a raised stone base with a crypt inside
+## it, the hall on top (rooms and corridors from the floor plan, every wall standing, roofed over), a stair up to a
+## roof terrace behind a parapet and a small sanctum standing on the roof, capped in steps. Inside it's dim (the
+## crypt darker still, lit by a brazier); the chest lies in the crypt. Returns where the chest stands.
+func _temple_hall(kit: MeshKit, ru: Dictionary, rng: RandomNumberGenerator) -> Transform3D:
+	var plan: Dictionary = Ruins.design("temple", int(ru.seed)).plan
+	var cell: float = plan.cell
+	var nx: int = plan.nx
+	var nz: int = plan.nz
+	var grid: Array = plan.grid
+	var rooms: Array = plan.rooms
+	var open: Dictionary = plan.open
+	var entrance: Vector2i = plan.entrance
+	var court: int = plan.court
+	var wide := nx * cell
+	var deep := nz * cell
+	var hw := wide * 0.5 + 1.0
+	var hd := deep * 0.5 + 1.0
+	var span := _ground_span(hw, hd)
+	var thick := rng.randf_range(0.6, 0.8)
+	var low_y := span.y + 0.2                     # the crypt's floor
+	var floor_y := low_y + 3.5                    # the hall's (the base's top; flagstones on it)
+	var wall_h := snappedf(rng.randf_range(3.4, 4.2), _course)
+	var wall_top := floor_y + 0.08 + roundi(wall_h / _course) * _course
+	var door_w := rng.randf_range(1.4, 1.8)
+	var door_h := minf(wall_top - floor_y - 0.9, 2.6)
+	var occ := func(i: int, j: int) -> int:
+		return 0 if i < 0 or j < 0 or i >= nx or j >= nz else int(grid[j * nx + i])
+	var at := func(i: float, j: float) -> Vector2: return Vector2(-wide * 0.5 + i * cell, -deep * 0.5 + j * cell)
+	var linked := func(a: Vector2i, b: Vector2i) -> bool:
+		var ga: int = occ.call(a.x, a.y)
+		var gb: int = occ.call(b.x, b.y)
+		return ga != 0 and gb != 0 and ((ga >= 2 and ga == gb) or open.has(Ruins._edge(a, b)))
+	# The room with the stair up (the plan's, else the biggest room that isn't the courtyard).
+	var up_room: int = plan.stair
+	if up_room < 0 or up_room == court:
+		up_room = -1
+		var best := 1
+		for i in rooms.size():
+			var r: Rect2i = rooms[i]
+			if i != court and maxi(r.size.x, r.size.y) >= 2 and r.size.x * r.size.y > best:
+				best = r.size.x * r.size.y
+				up_room = i
+	var in_up := func(i: int, j: int) -> bool:
+		return up_room >= 0 and occ.call(i, j) == up_room + 2
+	# The crypt: under the whole hall (the base's outer metre stays solid round it).
+	var crypt := Rect2i(0, 0, nx, nz)
+	# The stair down: two cells in a row inside the crypt's span that the hall's floor joins up (not the courtyard,
+	# not the room with the stair up), running toward the back if it can.
+	var down := []   # [top cell, direction, side (+1/-1)]
+	if crypt.has_area():
+		var tries: Array = []
+		for j in range(crypt.position.y, crypt.end.y):
+			for i in range(crypt.position.x, crypt.end.x):
+				for d: Vector2i in [Vector2i(0, 1), Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, -1)]:
+					var c := Vector2i(i, j)
+					var n := c + d
+					if not crypt.has_point(n) or not linked.call(c, n):
+						continue
+					if occ.call(c.x, c.y) == court + 2 or occ.call(n.x, n.y) == court + 2 or in_up.call(c.x, c.y) or in_up.call(n.x, n.y):
+						continue
+					if c == entrance or n == entrance:
+						continue   # (not a hole just inside the door)
+					tries.append([c, d, (0 if d.y == 1 else 1) + rng.randf()])
+		tries.sort_custom(func(a: Array, b: Array) -> bool: return float(a[2]) < float(b[2]))
+		if not tries.is_empty():
+			down = [tries[0][0], tries[0][1], 1.0 if rng.randf() < 0.5 else -1.0]
+	if down.is_empty():
+		crypt = Rect2i()   # nowhere for a stair down: no crypt (the chest stays up in the temple)
+	var c_lo := Vector2.ZERO
+	var c_hi := Vector2.ZERO
+	if crypt.has_area():
+		c_lo = at.call(crypt.position.x, crypt.position.y)
+		c_hi = at.call(crypt.end.x, crypt.end.y)
+	# The stair down's footprint (frame xz), and the well cut in the hall's floor over its top part.
+	var rise := 0.25
+	var run := 0.28
+	var steps := ceili((floor_y - low_y) / rise)
+	var well := Rect2()
+	var flight := []   # [start (top) point, along, across]
+	if crypt.has_area():
+		var c: Vector2i = down[0]
+		var d: Vector2i = down[1]
+		var along := Vector2(d.x, d.y)
+		var across := Vector2(-d.y, d.x) * float(down[2])
+		var centre: Vector2 = at.call(c.x + 0.5, c.y + 0.5)
+		var start := centre - along * (cell * 0.5 - 0.35) + across * (cell * 0.5 - 1.0)
+		flight = [start, along, across]
+		var reach := minf(steps * run, 2.9) + 0.2
+		var p0 := start - across * 0.62
+		var p1 := start + along * reach + across * 0.62
+		well = Rect2(Vector2(minf(p0.x, p1.x), minf(p0.y, p1.y)), Vector2(absf(p1.x - p0.x), absf(p1.y - p0.y)))
+	# --- The base: a stepped platform, hollow where the crypt is.
+	_dim = 1.0
+	_base(kit, rng, hw, hd, floor_y, span.x - 0.5, Rect2(c_lo, c_hi - c_lo) if crypt.has_area() else Rect2())
+	var door_x: float = (at.call(entrance.x + 0.5, 0) as Vector2).x
+	_steps(kit, rng, Vector2(door_x, -hd), Vector2(0, -1), door_w + 1.2, floor_y)
+	# A second, lower step of the base: a skirt round its foot.
+	for side in 4:
+		var horiz := side % 2 == 0
+		var len := (hw if horiz else hd) * 2.0 + 1.2
+		var out := hd + 0.35 if horiz else hw + 0.35
+		var sgn := -1.0 if side < 2 else 1.0
+		var p := Vector3(0, 0, sgn * out) if horiz else Vector3(sgn * out, 0, 0)
+		if horiz and sgn < 0.0:
+			# (split round the front stair)
+			for half in [-1.0, 1.0]:
+				var a: float = door_x + half * (door_w * 0.5 + 0.7)
+				var b: float = half * (hw + 0.6)
+				var l2 := absf(b - a)
+				if l2 < 0.4:
+					continue
+				var xf := Transform3D(Basis(), Vector3((a + b) * 0.5, span.x + 0.3, p.z))
+				_block(kit, Vector3(l2, 1.4, 0.7), xf, _stone.darkened(0.12), _mossy * 0.7)
+				_solid(Vector3(l2, 1.4, 0.7), xf)
+			continue
+		var xf := Transform3D(Basis(), p + Vector3(0, span.x + 0.3, 0))
+		var sz := Vector3(len, 1.4, 0.7) if horiz else Vector3(0.7, 1.4, len)
+		_block(kit, sz, xf, _stone.darkened(0.12), _mossy * 0.7)
+		_solid(sz, xf)
+	# --- The crypt.
+	var chest := Transform3D()
+	var have_chest := false
+	if crypt.has_area():
+		_dim = 0.32
+		var lo := c_lo + Vector2(0.1, 0.1)
+		var hi := c_hi - Vector2(0.1, 0.1)
+		var size := hi - lo
+		# Its floor, lined walls and a ceiling of great slabs (the hall's floor), with columns holding it up.
+		for j in range(crypt.position.y, crypt.end.y):
+			for i in range(crypt.position.x, crypt.end.x):
+				var cc: Vector2 = at.call(i + 0.5, j + 0.5)
+				for a in 2:
+					for b in 2:
+						var p: Vector2 = cc + Vector2((a - 0.5) * cell * 0.5, (b - 0.5) * cell * 0.5)
+						_block(kit, Vector3(cell * 0.5 - 0.06, 0.08, cell * 0.5 - 0.06), Transform3D(Basis(Vector3.UP, rng.randf_range(-0.03, 0.03)), Vector3(p.x, low_y + 0.04, p.y)),
+							_stone.darkened(rng.randf_range(0.05, 0.2)), 0.0)
+				# The ceiling slab over this cell (none over the stair's well).
+				var slab := Rect2(cc - Vector2(cell, cell) * 0.5, Vector2(cell, cell))
+				if well.intersects(slab):
+					var pieces := _rect_minus(slab, well)
+					for pc: Rect2 in pieces:
+						if pc.size.x < 0.15 or pc.size.y < 0.15:
+							continue
+						var xf := Transform3D(Basis(), Vector3(pc.get_center().x, floor_y - 0.15, pc.get_center().y))
+						_block(kit, Vector3(pc.size.x, 0.3, pc.size.y), xf, _stone.darkened(0.2), 0.0)
+						_solid(Vector3(pc.size.x, 0.3, pc.size.y), xf)
+				else:
+					var xf := Transform3D(Basis(), Vector3(cc.x, floor_y - 0.15, cc.y))
+					_block(kit, Vector3(cell + 0.01, 0.3, cell + 0.01), xf, _stone.darkened(0.2), 0.0)
+					_solid(Vector3(cell + 0.01, 0.3, cell + 0.01), xf)
+		# Collider under its floor.
+		_solid(Vector3(size.x, low_y - span.x + 0.5, size.y), Transform3D(Basis(), Vector3((lo.x + hi.x) * 0.5, (low_y + span.x - 0.5) * 0.5, (lo.y + hi.y) * 0.5)))
+		# Coursed walls lining it.
+		var old_wear_thick := thick
+		for e: Array in [[lo, Vector2(hi.x, lo.y)], [Vector2(hi.x, lo.y), hi], [hi, Vector2(lo.x, hi.y)], [Vector2(lo.x, hi.y), lo]]:
+			_wall(kit, rng, e[0], e[1], low_y + 0.08, floor_y - 0.3 - low_y - 0.08, 0.3, [], 2.0, 0.0)
+		thick = old_wear_thick
+		# Columns at the inner grid points, clear of the stair.
+		for j in range(crypt.position.y + 1, crypt.end.y):
+			for i in range(crypt.position.x + 1, crypt.end.x):
+				var p: Vector2 = at.call(i, j)
+				if well.grow(0.7).has_point(p) or _near_flight(flight, p, steps * run, 0.9):
+					continue
+				_crypt_pier(kit, rng, Vector3(p.x, low_y + 0.08, p.y), floor_y - 0.3 - low_y - 0.08)
+		# The stair down.
+		var start: Vector2 = flight[0]
+		var along: Vector2 = flight[1]
+		var across: Vector2 = flight[2]
+		var basis := Basis(Vector3.UP, -atan2(across.y, across.x))
+		_dim = 0.6
+		for k in steps:
+			var y := floor_y - (k + 1) * rise
+			var p: Vector2 = start + along * ((k + 0.5) * run)
+			var xf := Transform3D(basis, Vector3(p.x, (y + low_y) * 0.5, p.y))
+			_block(kit, Vector3(1.15, y - low_y + 0.02, run + 0.01), xf, _shade(rng).darkened(0.1), 0.0)
+			_solid(Vector3(1.15, y - low_y + 0.02, run + 0.01), xf)
+		_dim = 0.32
+		# Sarcophagi along its sides, urns, and at the back the dais with the chest between two braziers.
+		var bottom: Vector2 = start + along * (steps * run)
+		var far_side := Vector2(signf(-bottom.x) if absf(bottom.x) > 0.5 else 1.0, 0.0)
+		var back := Vector2((lo.x + hi.x) * 0.5, hi.y - 1.0)
+		if (back - bottom).length() < 2.5:
+			back = Vector2((lo.x + hi.x) * 0.5, lo.y + 1.0)
+		var facing := 0.0 if back.y > (lo.y + hi.y) * 0.5 else PI
+		var dais := Transform3D(Basis(Vector3.UP, facing), Vector3(back.x, low_y + 0.08, back.y))
+		_block(kit, Vector3(2.6, 0.3, 1.6), Transform3D(dais.basis, dais.origin + Vector3(0, 0.15, 0)), _stone.lightened(0.02), 0.0)
+		_solid(Vector3(2.6, 0.3, 1.6), Transform3D(dais.basis, dais.origin + Vector3(0, 0.15, 0)))
+		chest = Transform3D(Basis(Vector3.UP, facing + PI), dais.origin + Vector3(0, 0.3, 0))
+		have_chest = true
+		var glow := MeshKit.new(int(ru.seed) + 5)
+		for sx in [-1.0, 1.0]:
+			var bp: Vector3 = dais.origin + dais.basis * Vector3(sx * 1.6, 0, 0)
+			_brazier(kit, glow, bp)
+		var gmi := MeshInstance3D.new()
+		var gmat := StandardMaterial3D.new()
+		gmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		gmat.albedo_color = Color(1.0, 0.62, 0.25)
+		gmi.mesh = glow.commit(gmat)
+		gmi.transform = _frame
+		gmi.visibility_range_end = 90.0
+		add_child(gmi)
+		var light := OmniLight3D.new()
+		light.light_color = Color(1.0, 0.66, 0.36)
+		light.light_energy = 1.6
+		light.omni_range = maxf(size.x, size.y) * 0.75 + 3.0
+		light.shadow_enabled = false
+		light.distance_fade_enabled = true
+		light.distance_fade_begin = 50.0
+		light.distance_fade_length = 15.0
+		light.position = _frame * (dais.origin + Vector3(0, 1.6, 0))
+		add_child(light)
+		var spots: Array = []
+		for k in 6:
+			var t := (k + 0.5) / 6.0
+			spots.append(Vector2(lerpf(lo.x + 1.0, hi.x - 1.0, t), lo.y + 0.75))
+			spots.append(Vector2(lerpf(lo.x + 1.0, hi.x - 1.0, t), hi.y - 0.75))
+		var placed := 0
+		for sp: Vector2 in spots:
+			if placed >= 3 or rng.randf() < 0.5 or well.grow(1.0).has_point(sp) or sp.distance_to(back) < 2.4 or _near_flight(flight, sp, steps * run, 1.3):
+				continue
+			placed += 1
+			_sarcophagus(kit, rng, Vector3(sp.x, low_y + 0.08, sp.y), 0.0)
+		for k in rng.randi_range(2, 5):
+			var p := Vector2(rng.randf_range(lo.x + 0.5, hi.x - 0.5), rng.randf_range(lo.y + 0.5, hi.y - 0.5))
+			if well.grow(1.0).has_point(p) or _near_flight(flight, p, steps * run, 1.0) or p.distance_to(back) < 1.8:
+				continue
+			_urn(kit, rng, Vector3(p.x, low_y + 0.08, p.y))
+		_rubble(kit, rng, (lo + hi) * 0.5, minf(size.x, size.y) * 0.4, rng.randi_range(3, 6), low_y + 0.08)
+	# --- The hall.
+	_dim = 0.8
+	for j in nz:
+		for i in nx:
+			var g: int = occ.call(i, j)
+			var cc: Vector2 = at.call(i + 0.5, j + 0.5)
+			var inside := g != 0 and g != court + 2
+			_dim = 0.8 if inside else 1.0
+			for a in 2:
+				for b in 2:
+					var p: Vector2 = cc + Vector2((a - 0.5) * cell * 0.5, (b - 0.5) * cell * 0.5)
+					if well.grow(0.05).has_point(p) or (not inside and rng.randf() < 0.3):
+						continue
+					_block(kit, Vector3(cell * 0.5 - 0.06, 0.08, cell * 0.5 - 0.06), Transform3D(Basis(Vector3.UP, rng.randf_range(-0.03, 0.03)), Vector3(p.x, floor_y + 0.04, p.y)),
+						_stone.lightened(rng.randf_range(-0.04, 0.09)), _mossy * rng.randf_range(0.0, 0.4) if inside else _mossy * rng.randf_range(0.3, 1.0))
+	# Walls: every edge between what's built and what isn't, and between rooms and corridors (doorways where the plan
+	# goes through), standing whole to carry the roof.
+	var walls_at := {}
+	var outer_edges: Array = []   # [p0, p1, outward] round the outside of the roofed part, for the parapet and trim
+	for axis in 2:
+		for j in (nz if axis == 0 else nz + 1):
+			for i in (nx + 1 if axis == 0 else nx):
+				var a := Vector2i(i - 1, j) if axis == 0 else Vector2i(i, j - 1)
+				var b := Vector2i(i, j)
+				var ga: int = occ.call(a.x, a.y)
+				var gb: int = occ.call(b.x, b.y)
+				if ga == 0 and gb == 0:
+					continue
+				if ga == gb and ga >= 2:
+					continue
+				var key := Vector3i(mini(a.x, b.x), mini(a.y, b.y), axis)
+				var court_edge := (ga == court + 2 or gb == court + 2) and (ga == 0 or gb == 0)
+				if court_edge:
+					continue
+				var through := open.has(key)
+				if ga == 1 and gb == 1 and through:
+					continue
+				var outside := ga == 0 or gb == 0
+				var door := through or (axis == 1 and j == 0 and i == entrance.x)
+				var p0: Vector2 = at.call(i, j)
+				var p1: Vector2 = at.call(i, j + 1) if axis == 0 else at.call(i + 1, j)
+				var dir := (p1 - p0).normalized()
+				var q0 := p0 + dir * thick * 0.5
+				var q1 := p1 - dir * thick * 0.5
+				var len := q0.distance_to(q1)
+				var ops: Array = [[len * 0.5 - door_w * 0.5, len * 0.5 + door_w * 0.5]] if door else []
+				var court_side := ga == court + 2 or gb == court + 2
+				_dim = 1.0 if outside or court_side else 0.75
+				var top := _wall(kit, rng, q0, q1, floor_y + 0.08, wall_top - floor_y - 0.08, thick, ops, door_h, 0.0)
+				if outside:
+					var into := Vector2(b - a)
+					var outward := -into if gb != 0 else into   # away from the built side
+					if ga == court + 2 or gb == court + 2:
+						continue
+					outer_edges.append([p0, p1, outward])
+				for v: Vector2i in [Vector2i(i, j), Vector2i(i, j + 1) if axis == 0 else Vector2i(i + 1, j)]:
+					walls_at[v] = minf(float(walls_at.get(v, 99.0)), top)
+	_dim = 1.0
+	for v: Vector2i in walls_at:
+		var p: Vector2 = at.call(v.x, v.y)
+		var h := wall_top - floor_y - 0.08 + 0.25
+		var xf := Transform3D(Basis(), Vector3(p.x, floor_y + 0.08 + h * 0.5, p.y))
+		_block(kit, Vector3(thick + 0.18, h, thick + 0.18), xf, _shade(rng).darkened(0.06), _mossy)
+		_solid(Vector3(thick + 0.18, h, thick + 0.18), xf)
+	# The courtyard: columns round its open side, a basin in the middle.
+	var col_r := rng.randf_range(0.26, 0.36)
+	if court >= 0:
+		var r: Rect2i = rooms[court]
+		for j in range(r.position.y, r.end.y + 1):
+			for i in range(r.position.x, r.end.x + 1):
+				if i > r.position.x and i < r.end.x and j > r.position.y and j < r.end.y:
+					continue
+				var p: Vector2 = at.call(i, j)
+				p += (Vector2(r.position + r.end) * 0.5 - Vector2(i, j)).sign() * 0.6
+				_column(kit, rng, Vector3(p.x, floor_y + 0.08, p.y), col_r, wall_top - floor_y - 0.08, 1.0 if rng.randf() < 0.6 else rng.randf_range(0.3, 0.9), floor_y + 0.08)
+		var c: Vector2 = at.call((r.position.x + r.end.x) * 0.5, (r.position.y + r.end.y) * 0.5)
+		for k in 8:
+			var a := TAU * k / 8.0
+			_block(kit, Vector3(0.45, 0.55, 0.62), Transform3D(Basis(Vector3.UP, -a), Vector3(c.x + cos(a) * 1.0, floor_y + 0.35, c.y + sin(a) * 1.0)), _shade(rng), _mossy)
+		_solid(Vector3(2.4, 0.6, 2.4), Transform3D(Basis(), Vector3(c.x, floor_y + 0.35, c.y)))
+	# Columns down the big rooms (not the one with the stair up, nor over the stair down).
+	for ri in rooms.size():
+		var r: Rect2i = rooms[ri]
+		if ri == court or ri == up_room or r.size.x < 2 or r.size.y < 2:
+			continue
+		for j in range(r.position.y + 1, r.end.y):
+			for i in range(r.position.x + 1, r.end.x):
+				var p: Vector2 = at.call(i, j)
+				if well.grow(0.8).has_point(p):
+					continue
+				_dim = 0.8
+				_column(kit, rng, Vector3(p.x, floor_y + 0.08, p.y), col_r, wall_top - floor_y - 0.08, 1.0, floor_y + 0.08)
+	_dim = 1.0
+	# --- The roof: great slabs over every cell but the courtyard's, a few fallen in (rubble below, daylight in);
+	# the stair room's own (with its stair up) from _terrace.
+	var fallen := {}
+	for j in nz:
+		for i in nx:
+			var g: int = occ.call(i, j)
+			if g == 0 or g == court + 2 or in_up.call(i, j):
+				continue
+			if Vector2i(i, j) != entrance and rng.randf() < 0.08:
+				fallen[Vector2i(i, j)] = true
+	var sanct := _sanctum_rect(nx, nz, occ, court, in_up, fallen)
+	for j in nz:
+		for i in nx:
+			var g: int = occ.call(i, j)
+			if g == 0 or g == court + 2 or in_up.call(i, j):
+				continue
+			var cc: Vector2 = at.call(i + 0.5, j + 0.5)
+			if fallen.has(Vector2i(i, j)) and not sanct.has_point(Vector2i(i, j)):
+				_rubble(kit, rng, cc, cell * 0.35, rng.randi_range(3, 6), floor_y + 0.08)
+				continue
+			var xf := Transform3D(Basis(), Vector3(cc.x, wall_top + 0.17, cc.y))
+			_block(kit, Vector3(cell + thick * 0.55, 0.34, cell + thick * 0.55), xf, _stone.darkened(0.04).lightened(rng.randf_range(0.0, 0.05)), _mossy)
+			_solid(Vector3(cell + thick * 0.55, 0.34, cell + thick * 0.55), xf)
+	var roof_y := wall_top + 0.34
+	if up_room >= 0:
+		_dim = 0.85
+		var door_in: Vector2 = (at.call(entrance.x + 0.5, 0) as Vector2) + Vector2(0, thick * 0.5 + 0.6)
+		_terrace(kit, rng, rooms[up_room], at, cell, thick, floor_y + 0.08, wall_top + 0.34 - 0.3 - floor_y - 0.08, door_in)
+		_dim = 1.0
+	# A cornice round the outside at the roof, and a parapet on it.
+	for e: Array in outer_edges:
+		var p0: Vector2 = e[0]
+		var p1: Vector2 = e[1]
+		var outward: Vector2 = e[2]
+		var dir := (p1 - p0).normalized()
+		var basis := Basis(Vector3.UP, -atan2(dir.y, dir.x))
+		var m := (p0 + p1) * 0.5 + outward * (thick * 0.5 + 0.05)
+		_block(kit, Vector3(p0.distance_to(p1) + thick + 0.3, 0.26, 0.34), Transform3D(basis, Vector3(m.x, wall_top - 0.05, m.y)), _stone.lightened(0.05), _mossy * 0.6)
+		var q0 := p0 + outward * (thick * 0.5 - 0.22) - dir * (thick * 0.5)
+		var q1 := p1 + outward * (thick * 0.5 - 0.22) + dir * (thick * 0.5)
+		_wall(kit, rng, q0, q1, roof_y, 0.9, 0.42, [], 2.0, 0.55)
+		# Vines down the outside, in damp country.
+		if _mossy > 0.3:
+			for k in rng.randi_range(1, 3):
+				var t := rng.randf_range(0.1, 0.9)
+				var top_p := p0.lerp(p1, t) + outward * (thick * 0.5 + 0.06)
+				_vine(kit, rng, Vector3(top_p.x, roof_y + 0.2, top_p.y), Vector3(outward.x, 0, outward.y), rng.randf_range(1.5, wall_top - floor_y))   # (stopping short of the floor)
+	# The entrance: a portal of bigger stones round the door, a step proud of the wall.
+	var door_c: Vector2 = at.call(entrance.x + 0.5, 0)
+	for sx in [-1.0, 1.0]:
+		var xf := Transform3D(Basis(), Vector3(door_c.x + sx * (door_w * 0.5 + 0.28), floor_y + 0.08 + (door_h + 0.4) * 0.5, door_c.y - thick * 0.5 - 0.12))
+		_block(kit, Vector3(0.5, door_h + 0.4, 0.3), xf, _stone.lightened(0.06), _mossy * 0.5)
+	_block(kit, Vector3(door_w + 1.2, 0.5, 0.36), Transform3D(Basis(), Vector3(door_c.x, floor_y + 0.08 + door_h + 0.45, door_c.y - thick * 0.5 - 0.14)), _stone.lightened(0.08), _mossy)
+	# --- The sanctum on the roof.
+	if sanct.has_area():
+		var s_lo: Vector2 = at.call(sanct.position.x, sanct.position.y) + Vector2(0.4, 0.4)
+		var s_hi: Vector2 = at.call(sanct.end.x, sanct.end.y) - Vector2(0.4, 0.4)
+		var sh := snappedf(rng.randf_range(2.8, 3.4), _course)
+		var sdoor := (s_hi.x - s_lo.x) * 0.5
+		var edges := [[Vector2(s_hi.x, s_lo.y), s_lo, true], [s_lo, Vector2(s_lo.x, s_hi.y), false], [Vector2(s_lo.x, s_hi.y), s_hi, false], [s_hi, Vector2(s_hi.x, s_lo.y), false]]
+		var s_top := roof_y
+		for e: Array in edges:
+			var a: Vector2 = e[0]
+			var b: Vector2 = e[1]
+			var len := a.distance_to(b)
+			var ops: Array = [[len * 0.5 - 0.7, len * 0.5 + 0.7]] if e[2] else []
+			_dim = 1.0
+			s_top = maxf(s_top, roof_y + _wall(kit, rng, a, b, roof_y, sh, 0.5, ops, 2.3, 0.0))
+		var mid := (s_lo + s_hi) * 0.5
+		var size := s_hi - s_lo
+		for k in 3:   # the roof in steps
+			var shrink := k * 0.55
+			var xf := Transform3D(Basis(), Vector3(mid.x, s_top + 0.15 + k * 0.32, mid.y))
+			_block(kit, Vector3(size.x + 0.7 - shrink * 2.0, 0.32, size.y + 0.7 - shrink * 2.0), xf, _stone.lightened(0.03 + k * 0.02), _mossy)
+			_solid(Vector3(size.x + 0.7 - shrink * 2.0, 0.32, size.y + 0.7 - shrink * 2.0), xf)
+		_block(kit, Vector3(0.5, 0.6, 0.5), Transform3D(Basis(Vector3.UP, PI * 0.25), Vector3(mid.x, s_top + 1.25, mid.y)), _stone.lightened(0.1), _mossy)
+		# Inside: an altar at the back.
+		_dim = 0.7
+		var alt := Transform3D(Basis(), Vector3(mid.x, roof_y + 0.45, s_hi.y - 0.7))
+		_block(kit, Vector3(1.4, 0.9, 0.7), alt, _stone.lightened(0.05), 0.0)
+		_solid(Vector3(1.4, 0.9, 0.7), alt)
+		_dim = 1.0
+		if not have_chest:
+			chest = Transform3D(Basis(), Vector3(mid.x, roof_y, s_hi.y - 1.6))
+			have_chest = true
+	if not have_chest:
+		var deep_r: Rect2i = rooms[plan.deep]
+		var dc: Vector2 = at.call((deep_r.position.x + deep_r.end.x) * 0.5, (deep_r.position.y + deep_r.end.y) * 0.5)
+		chest = Transform3D(Basis(), Vector3(dc.x, floor_y + 0.08, dc.y))
+	_rubble(kit, rng, Vector2.ZERO, maxf(hw, hd) + 3.0, rng.randi_range(8, 14))
+	_dim = 1.0
+	return chest
+
+
+## The biggest block of cells (up to 2 x 2) near the middle of the plan with a whole roof over it (nothing fallen,
+## not the courtyard or the stair room): where the sanctum stands on the roof. Empty if none.
+func _sanctum_rect(nx: int, nz: int, occ: Callable, court: int, in_up: Callable, fallen: Dictionary) -> Rect2i:
+	var best := Rect2i()
+	var best_score := -1e9
+	for size: Vector2i in [Vector2i(2, 2), Vector2i(2, 1), Vector2i(1, 2), Vector2i(1, 1)]:
+		for j in range(0, nz - size.y + 1):
+			for i in range(0, nx - size.x + 1):
+				var ok := true
+				for jj in range(j, j + size.y):
+					for ii in range(i, i + size.x):
+						var g: int = occ.call(ii, jj)
+						if g == 0 or g == court + 2 or in_up.call(ii, jj) or fallen.has(Vector2i(ii, jj)):
+							ok = false
+				if not ok:
+					continue
+				var c := Vector2(i + size.x * 0.5, j + size.y * 0.5) - Vector2(nx, nz) * 0.5
+				var score := size.x * size.y * 4.0 - c.length()
+				if score > best_score:
+					best_score = score
+					best = Rect2i(i, j, size.x, size.y)
+		if best.has_area():
+			return best
+	return best
+
+
+## What's left of rectangle `a` with `b` cut out of it (up to four pieces).
+func _rect_minus(a: Rect2, b: Rect2) -> Array:
+	var c := a.intersection(b)
+	if not c.has_area():
+		return [a]
+	var out: Array = []
+	if c.position.y > a.position.y:
+		out.append(Rect2(a.position, Vector2(a.size.x, c.position.y - a.position.y)))
+	if c.end.y < a.end.y:
+		out.append(Rect2(Vector2(a.position.x, c.end.y), Vector2(a.size.x, a.end.y - c.end.y)))
+	if c.position.x > a.position.x:
+		out.append(Rect2(Vector2(a.position.x, c.position.y), Vector2(c.position.x - a.position.x, c.size.y)))
+	if c.end.x < a.end.x:
+		out.append(Rect2(Vector2(c.end.x, c.position.y), Vector2(a.end.x - c.end.x, c.size.y)))
+	return out
+
+
+## Whether p (frame xz) is within `clear` of the stair down's footprint.
+func _near_flight(flight: Array, p: Vector2, length: float, clear: float) -> bool:
+	if flight.is_empty():
+		return false
+	var start: Vector2 = flight[0]
+	var along: Vector2 = flight[1]
+	var across: Vector2 = flight[2]
+	var d := p - start
+	var s := d.dot(along)
+	var t := d.dot(across)
+	return s > -clear and s < length + clear and absf(t) < 0.6 + clear
+
+
+## The raised base a temple stands on (half wide hw, half deep hd, its top at `top`, down to `bottom`), hollow where
+## `hole` is (the crypt): solid stone round it, faced with a kerb of big blocks at the top edge.
+func _base(kit: MeshKit, rng: RandomNumberGenerator, hw: float, hd: float, top: float, bottom: float, hole: Rect2) -> void:
+	var parts: Array = []   # Rect2s of the base's footprint that are solid all the way up
+	var whole := Rect2(-hw + 0.15, -hd + 0.15, hw * 2.0 - 0.3, hd * 2.0 - 0.3)
+	if hole.has_area():
+		parts = _rect_minus(whole, hole)
+		# Under the crypt: from the bottom up to its floor.
 	else:
-		k = 1 if d.y > 0.0 else 3
-	var outs := [Vector2(1, 0), Vector2(0, 1), Vector2(-1, 0), Vector2(0, -1)]
-	var o: Vector2 = outs[k]
-	var along := Vector2(-o.y, o.x)
-	return k * 2.0 * r + (d * r).dot(along) + r
+		parts = [whole]
+	for pc: Rect2 in parts:
+		if pc.size.x < 0.05 or pc.size.y < 0.05:
+			continue
+		var xf := Transform3D(Basis(), Vector3(pc.get_center().x, (top + bottom) * 0.5, pc.get_center().y))
+		_block(kit, Vector3(pc.size.x, top - bottom, pc.size.y), xf, _stone.darkened(0.16), _mossy * 0.3)
+		_solid(Vector3(pc.size.x, top - bottom, pc.size.y), xf)
+	# The facing: courses of big blocks all down each side, a band at the top.
+	for side in 4:
+		var horiz := side % 2 == 0
+		var along := hw if horiz else hd
+		var across := hd if horiz else hw
+		var sgn := -1.0 if side < 2 else 1.0
+		var rows := maxi(1, roundi((top - bottom) / (_course * 1.4)))
+		var ch := (top - bottom) / rows
+		for row in rows:
+			var y0 := bottom + row * ch
+			var s := -along + (rng.randf_range(0.2, 0.6) if row % 2 == 1 else 0.0)
+			while s < along - 0.05:
+				var e := minf(s + rng.randf_range(_blen.x, _blen.y) * 1.3, along)
+				if along - e < 0.4:
+					e = along
+				var mid := (s + e) * 0.5
+				var len := e - s
+				s = e
+				if row == rows - 1 and rng.randf() < 0.05:
+					continue
+				var p := Vector3(mid, y0 + ch * 0.5, sgn * (across - 0.08)) if horiz else Vector3(sgn * (across - 0.08), y0 + ch * 0.5, mid)
+				var size := Vector3(len - 0.04, ch - 0.03, 0.3) if horiz else Vector3(0.3, ch - 0.03, len - 0.04)
+				_block(kit, size, Transform3D(Basis(), p), _shade(rng).darkened(0.04), _mossy * (0.9 if row == rows - 1 else 0.25))
+	# A coping band round the top edge.
+	for side in 4:
+		var horiz := side % 2 == 0
+		var sgn := -1.0 if side < 2 else 1.0
+		var p := Vector3(0, top - 0.1, sgn * (hd + 0.04)) if horiz else Vector3(sgn * (hw + 0.04), top - 0.1, 0)
+		var size := Vector3(hw * 2.0 + 0.24, 0.24, 0.3) if horiz else Vector3(0.3, 0.24, hd * 2.0 + 0.24)
+		_block(kit, size, Transform3D(Basis(), p), _stone.lightened(0.06), _mossy)
 
 
-## Whether a facing stone is left out: the doorway at the foot, arrow slits, and the crumbled bite out of the top.
-func _gap(a: float, row: int, courses: int, door_a: float, bite_a: float, bite_w: float, from_top: int, slits: Array, rng: RandomNumberGenerator) -> bool:
-	if row < 5 and absf(angle_difference(a, door_a)) < 0.28:
-		return true
-	for sl: Array in slits:
-		if absf(angle_difference(a, float(sl[0]))) < 0.12 and (row == int(sl[1]) or row == int(sl[1]) + 1):
+## A square pier in the crypt, base and cap wider, carrying the ceiling.
+func _crypt_pier(kit: MeshKit, rng: RandomNumberGenerator, foot: Vector3, h: float) -> void:
+	var w := 0.5
+	_block(kit, Vector3(w + 0.2, 0.25, w + 0.2), Transform3D(Basis(), foot + Vector3(0, 0.125, 0)), _shade(rng), 0.0)
+	_block(kit, Vector3(w, h - 0.5, w), Transform3D(Basis(), foot + Vector3(0, h * 0.5, 0)), _shade(rng), 0.0)
+	_block(kit, Vector3(w + 0.24, 0.25, w + 0.24), Transform3D(Basis(), foot + Vector3(0, h - 0.125, 0)), _shade(rng), 0.0)
+	_solid(Vector3(w + 0.2, h, w + 0.2), Transform3D(Basis(), foot + Vector3(0, h * 0.5, 0)))
+
+
+## A stone coffin: a plinth, the box, a lid a little wider, slightly askew.
+func _sarcophagus(kit: MeshKit, rng: RandomNumberGenerator, foot: Vector3, yaw: float) -> void:
+	var b := Basis(Vector3.UP, yaw)
+	_block(kit, Vector3(2.0, 0.15, 0.95), Transform3D(b, foot + Vector3(0, 0.075, 0)), _stone.darkened(0.1), 0.0)
+	_block(kit, Vector3(1.85, 0.6, 0.8), Transform3D(b, foot + Vector3(0, 0.45, 0)), _shade(rng), 0.0)
+	_block(kit, Vector3(1.95, 0.16, 0.9), Transform3D(b * Basis(Vector3.UP, rng.randf_range(-0.12, 0.12)), foot + Vector3(rng.randf_range(-0.05, 0.05), 0.83, 0)), _stone.lightened(0.06), 0.0)
+	_solid(Vector3(2.0, 0.9, 0.95), Transform3D(b, foot + Vector3(0, 0.45, 0)))
+
+
+## A clay urn.
+func _urn(kit: MeshKit, rng: RandomNumberGenerator, foot: Vector3) -> void:
+	var clay := Color(0.55, 0.36, 0.26).darkened(rng.randf_range(0.0, 0.2))
+	clay.a = _dim
+	var h := rng.randf_range(0.45, 0.7)
+	kit.add_primitive(MeshKit.sphere(h * 0.42, 10, 6), Transform3D(Basis().scaled(Vector3(1, 1.15, 1)), foot + Vector3(0, h * 0.45, 0)), clay, 0.0, 0.05)
+	kit.add_primitive(MeshKit.cylinder(h * 0.16, h * 0.2, h * 0.3, 10), Transform3D(Basis(), foot + Vector3(0, h * 0.92, 0)), clay.darkened(0.08), 0.0, 0.04)
+	_solid(Vector3(h * 0.8, h, h * 0.8), Transform3D(Basis(), foot + Vector3(0, h * 0.5, 0)))
+
+
+## A stone brazier on a short pillar, its coals glowing (into `glow`).
+func _brazier(kit: MeshKit, glow: MeshKit, foot: Vector3) -> void:
+	var c := _stone.darkened(0.1)
+	c.a = _dim
+	kit.add_primitive(MeshKit.cylinder(0.16, 0.22, 0.8, 10), Transform3D(Basis(), foot + Vector3(0, 0.4, 0)), c, 0.0, 0.04)
+	kit.add_primitive(MeshKit.cylinder(0.36, 0.2, 0.24, 12), Transform3D(Basis(), foot + Vector3(0, 0.92, 0)), c.lightened(0.05), 0.0, 0.04)
+	_solid(Vector3(0.6, 1.0, 0.6), Transform3D(Basis(), foot + Vector3(0, 0.5, 0)))
+	for k in 5:
+		var a := TAU * k / 5.0
+		glow.add_primitive(MeshKit.sphere(0.09, 6, 4), Transform3D(Basis(), foot + Vector3(cos(a) * 0.14, 1.04, sin(a) * 0.14)), Color(1.0, 0.55, 0.2), 0.0, 0.1)
+	glow.add_primitive(MeshKit.sphere(0.12, 6, 4), Transform3D(Basis(), foot + Vector3(0, 1.08, 0)), Color(1.0, 0.75, 0.35), 0.0, 0.1)
+
+
+## A vine hanging from `top` down a wall facing `out`: a strand with leaves along it.
+func _vine(kit: MeshKit, rng: RandomNumberGenerator, top: Vector3, out: Vector3, length: float) -> void:
+	var path: Array = []
+	var radii: Array = []
+	var sway := Vector3(out.z, 0, -out.x) * rng.randf_range(-0.2, 0.2)
+	for i in 7:
+		var t := i / 6.0
+		path.append(top + Vector3(0, -length * t, 0) + sway * sin(t * PI) + out * (0.02 + 0.03 * sin(t * 5.0 + top.x)))
+		radii.append(lerpf(0.035, 0.015, t))
+	var leaf := Color(0.26, 0.42, 0.18) if _moss.g > _moss.r else _moss
+	kit.loft(path, radii, 4, leaf.darkened(0.15))
+	for i in range(1, 7):
+		if rng.randf() < 0.3:
+			continue
+		var p: Vector3 = path[i] + out * 0.04
+		kit.add_primitive(MeshKit.sphere(rng.randf_range(0.08, 0.14), 5, 3), Transform3D(Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3(1.3, 0.8, 0.5)), p), leaf.lightened(rng.randf_range(-0.05, 0.12)), 0.0, 0.05)
+
+
+# --- Watchtowers (enterable) --------------------------------------------------------------------
+
+## How wide a tower of design radius r is built (hollow, it needs the room inside for its stair).
+static func tower_radius(r: float) -> float:
+	return clampf(r * 1.15, 1.9, 3.9)
+
+
+## A watchtower you can go into, round or square: a battered foot, a doorway with steps up to it, arrow slits that
+## are real openings, a band of stones at each floor, and a stair winding up inside the wall past timber-and-stone
+## floors (each with its opening where the stair comes up through) to a lookout on top, behind a parapet carried
+## out on corbels with merlons along it (some fallen). Small fort towers are hollow shells with a doorway and no
+## stair. `door_toward`: a point (frame xz) the door faces, if any. Returns where its chest would stand (on top).
+func _watchtower(kit: MeshKit, dims: Vector2, rng: RandomNumberGenerator, c := Vector2.ZERO, with_stair := true, shape := -1, door_toward: Variant = null) -> Transform3D:
+	var R := tower_radius(dims.x)
+	if door_toward == null and with_stair:
+		R = maxf(R, 2.75)   # a lone tower always has its stair (a fort's small ones may be shells)
+	if R < 2.6:
+		with_stair = false
+	var height := dims.y
+	var round_body := rng.randf() < 0.6 if shape < 0 else shape == 1
+	var o3 := Vector3(c.x, 0, c.y)
+	var span := _ground_span(R + 1.6, R + 1.6, c)
+	var foot := span.x - 0.6
+	var base := span.y + 0.3                       # the floor inside
+	var course := _course
+	var courses := maxi(4, roundi(height / course))
+	var top := base + courses * course             # the walk on top
+	var thick := 0.62 if with_stair else 0.5
+	var Ri := R - thick
+	var door_a: float = rng.randf() * TAU
+	if door_toward != null:
+		var dt: Vector2 = (door_toward as Vector2) - c
+		if dt.length() > 0.1:
+			door_a = atan2(dt.y, dt.x)
+	var door_half := 0.62 / (R - thick * 0.5)       # half the doorway's width, as an angle
+	var door_rows := ceili(2.3 / course)
+	var bite_a := rng.randf() * TAU
+	var bite_w := rng.randf_range(0.4, 0.9)
+	var bite_rows := rng.randi_range(2, 4) if with_stair else rng.randi_range(3, 7)
+	var slits: Array = []
+	for k in rng.randi_range(3, 6):
+		var a := rng.randf() * TAU
+		if absf(angle_difference(a, door_a)) < 0.6:
+			continue
+		slits.append([a, rng.randi_range(door_rows + 1, maxi(courses - 4, door_rows + 2))])
+	var ang_of := func(p: Vector2) -> float: return atan2(p.y, p.x)
+	var gap := func(a: float, row: int) -> bool:
+		if row < door_rows and absf(angle_difference(a, door_a)) < door_half:
 			return true
-	var d := absf(angle_difference(a, bite_a))
-	if d < bite_w and from_top <= roundi(4.0 * (1.0 - d / bite_w)) + 1:
-		return true
-	return row >= courses - 1 and rng.randf() < 0.12
+		for sl: Array in slits:
+			if absf(angle_difference(a, float(sl[0]))) < 0.1 and (row == int(sl[1]) or row == int(sl[1]) + 1):
+				return true
+		var d := absf(angle_difference(a, bite_a))
+		return d < bite_w and courses - row <= roundi(bite_rows * (1.0 - d / bite_w)) + (0 if with_stair else 1)
+	# The battered foot: a wider skirt from below the ground up to the floor, open at the doorway.
+	if round_body:
+		var n := maxi(12, roundi(TAU * (R + 0.25) / 1.0))
+		for i in n:
+			var a := TAU * (i + 0.5) / n
+			if absf(angle_difference(a, door_a)) < door_half + 0.08:
+				continue
+			var p := Vector3(cos(a), 0, sin(a)) * (R + 0.12)
+			var xf := Transform3D(Basis(Vector3.UP, -a) * Basis(Vector3.BACK, 0.0), o3 + p + Vector3(0, (base + foot) * 0.5, 0))
+			_block(kit, Vector3(0.62, base - foot + 0.25, TAU * (R + 0.25) / n * 1.06), xf, _stone.darkened(0.1), _mossy * 0.6)
+	else:
+		for side in 4:
+			var out := Vector2(1, 0).rotated(side * PI * 0.5)
+			var along := Vector2(-out.y, out.x)
+			for half in [-1.0, 1.0]:
+				# (each side in two halves, so the one with the door can leave it open)
+				var mid: Vector2 = out * (R + 0.12) + along * half * (R + 0.4) * 0.5
+				if absf(angle_difference(ang_of.call(mid), door_a)) < door_half + 0.35 and absf(angle_difference(ang_of.call(out), door_a)) < PI * 0.25:
+					continue
+				var xf := Transform3D(Basis(Vector3.UP, -side * PI * 0.5), o3 + Vector3(mid.x, (base + foot) * 0.5, mid.y))
+				_block(kit, Vector3(0.62, base - foot + 0.25, R + 0.4), xf, _stone.darkened(0.1), _mossy * 0.6)
+	# The floor inside, and the steps up to the door.
+	_dim = 0.8
+	if round_body:
+		kit.add_primitive(MeshKit.cylinder(Ri + 0.05, Ri + 0.05, 0.1, 20), Transform3D(Basis(), o3 + Vector3(0, base - 0.05, 0)), Color(_stone.darkened(0.15), _dim), 0.0, 0.05)
+	else:
+		_block(kit, Vector3(Ri * 2.0 + 0.1, 0.1, Ri * 2.0 + 0.1), Transform3D(Basis(), o3 + Vector3(0, base - 0.05, 0)), _stone.darkened(0.15))
+	_solid(Vector3(Ri * 2.0, base - foot, Ri * 2.0), Transform3D(Basis(), o3 + Vector3(0, (base + foot) * 0.5, 0)))
+	_dim = 1.0
+	var door_dir := Vector2(cos(door_a), sin(door_a))
+	var door_edge := c + door_dir * (R + 0.35)
+	if base - _gy(door_edge.x + door_dir.x, door_edge.y + door_dir.y) > 0.25:
+		_steps(kit, rng, door_edge, door_dir, 1.5, base)
+	# The wall, course by course: blocks the wall's thickness deep, left out at the doorway, the slits, and where the
+	# top has crumbled.
+	for row in courses:
+		var y0 := base + row * course
+		if round_body:
+			var rm := R - thick * 0.5
+			var n := maxi(8, roundi(TAU * rm / ((_blen.x + _blen.y) * 0.5)))
+			var off := (0.5 if row % 2 == 1 else 0.0) * TAU / n
+			for i in n:
+				var a := off + TAU * i / n
+				if gap.call(a, row):
+					continue
+				var p := Vector3(cos(a), 0, sin(a)) * rm
+				_block(kit, Vector3(thick, course - 0.02, TAU * R / n * 1.02), Transform3D(Basis(Vector3.UP, -a), o3 + p + Vector3(0, y0 + course * 0.5, 0)), _shade(rng), _mossy * 0.35 if row == courses - 1 else 0.0)
+		else:
+			for side in 4:
+				var out := Vector2(1, 0).rotated(side * PI * 0.5)
+				var along := Vector2(-out.y, out.x)
+				# Each side runs from one corner to the next: on even courses it takes the corner it starts at, on odd
+				# ones the corner it ends at (so the corners interlock, course by course).
+				var s := -R if row % 2 == 0 else -R + thick
+				var end := R - thick if row % 2 == 0 else R
+				var first := true
+				while s < end - 0.05:
+					var e := minf(s + rng.randf_range(_blen.x, _blen.y), end)
+					if end - e < 0.3:
+						e = end
+					var mid := (s + e) * 0.5
+					var p2 := out * (R - thick * 0.5) + along * mid
+					s = e
+					if gap.call(ang_of.call(p2), row):
+						continue
+					var quoin := (first and row % 2 == 0) or (e >= R - 0.01 and row % 2 == 1)
+					first = false
+					var col := _shade(rng).lightened(0.06) if quoin else _shade(rng)
+					_block(kit, Vector3(thick, course - 0.02, e - (mid * 2.0 - e) - 0.03), Transform3D(Basis(Vector3.UP, -side * PI * 0.5), o3 + Vector3(p2.x, y0 + course * 0.5, p2.y)), col, _mossy * 0.35 if row == courses - 1 else 0.0)
+	# Over the doorway: a lintel stone.
+	var lin := c + door_dir * (R - thick * 0.5)
+	_block(kit, Vector3(thick + 0.08, course * 0.9, 1.7), Transform3D(Basis(Vector3.UP, -door_a), Vector3(lin.x, base + door_rows * course + course * 0.45, lin.y)), _stone.lightened(0.07), _mossy * 0.4)
+	# Bands of stones a little proud at each floor, outside.
+	var storey := 3.3
+	var floors: Array = []
+	var fy := base + storey
+	while fy < top - 2.4:
+		floors.append(snappedf(fy - base, course) + base)
+		fy += storey
+	for y: float in floors:
+		if round_body:
+			var n := maxi(12, roundi(TAU * R / 0.9))
+			for i in n:
+				var a := TAU * (i + 0.5) / n
+				if absf(angle_difference(a, bite_a)) < bite_w * 0.8 and y > top - bite_rows * course - 0.5:
+					continue
+				_block(kit, Vector3(0.24, 0.2, TAU * (R + 0.06) / n * 1.05), Transform3D(Basis(Vector3.UP, -a), o3 + Vector3(cos(a), 0, sin(a)) * (R + 0.06) + Vector3(0, y - 0.1, 0)), _stone.lightened(0.04), _mossy * 0.5)
+		else:
+			for side in 4:
+				var out := Vector2(1, 0).rotated(side * PI * 0.5)
+				var p := out * (R + 0.06)
+				_block(kit, Vector3(0.24, 0.2, R * 2.0 + 0.24 + (0.24 if side % 2 == 0 else 0.0)), Transform3D(Basis(Vector3.UP, -side * PI * 0.5), o3 + Vector3(p.x, y - 0.1, p.y)), _stone.lightened(0.04), _mossy * 0.5)
+	# The body you bump into: a ring of boxes round the wall (the doorway left open below its lintel).
+	var segs := 20 if round_body else 16
+	for i in segs:
+		var a := TAU * (i + 0.5) / segs
+		var p: Vector2
+		var b: Basis
+		var w: float
+		if round_body:
+			p = Vector2(cos(a), sin(a)) * (R - thick * 0.5)
+			b = Basis(Vector3.UP, -a)
+			w = TAU * R / segs + 0.05
+		else:
+			var side := i / 4
+			var out := Vector2(1, 0).rotated(side * PI * 0.5)
+			var along := Vector2(-out.y, out.x)
+			var k := i % 4
+			p = out * (R - thick * 0.5) + along * (-R + R * 0.5 * (k + 0.5))
+			b = Basis(Vector3.UP, -side * PI * 0.5)
+			w = R * 0.5 + 0.02
+			a = ang_of.call(p)
+		var lo := foot
+		if absf(angle_difference(a, door_a)) < door_half + (0.5 / R):
+			lo = base + door_rows * course
+		_solid(Vector3(thick, top - lo, w), Transform3D(b, o3 + Vector3(p.x, (top + lo) * 0.5, p.y)))
+	# --- Inside: the stair, round the inside of the wall, and the floors it passes up through.
+	var end_s := 0.0
+	var rs := Ri - 0.5                       # the stair's middle line: a circle, in a square tower too (a square
+	var perim := TAU * rs                    # one's steps would pile into each other at its corners)
+	var rise := 0.25
+	var run := 0.42
+	var turn := 1.0 if rng.randf() < 0.5 else -1.0
+	var s0 := (door_a + turn * 0.9) * rs
+	var steps := ceili((top - base) / rise) if with_stair else 0
+	var tread_y := func(s: float) -> Array:   # the heights of the treads near ring position s
+		var out: Array = []
+		for k in steps:
+			var sk := s0 + turn * k * run
+			var d := absf(fposmod(sk - s + perim * 0.5, perim) - perim * 0.5)
+			if d < run * 1.7:
+				out.append(base + (k + 1) * rise)
+		return out
+	if with_stair:
+		_dim = 0.85
+		for k in steps:
+			var sk := s0 + turn * k * run
+			var at: Array = _tread_at(true, sk, rs)
+			var p2: Vector2 = at[0]
+			var out: Vector2 = at[1]
+			var y := minf(base + (k + 1) * rise, top)
+			var bottom := maxf(y - 0.45, base)
+			# The flight's first steps up from each floor stand solid on it (no gap under them to bump into).
+			for fl: float in [base] + floors:
+				if y > fl and y - fl < 2.6:
+					bottom = minf(bottom, fl)
+			var xf := Transform3D(Basis(Vector3.UP, -atan2(out.y, out.x)), o3 + Vector3(p2.x, (y + bottom) * 0.5, p2.y))
+			_block(kit, Vector3(1.0, y - bottom, run + 0.04), xf, _shade(rng), 0.0)
+			_solid(Vector3(1.0, y - bottom, run + 0.04), xf)
+			end_s = sk
+		# The floors: a middle part inside the stair's ring, and boards over the ring itself except where the stair
+		# comes up through (or would bump your head).
+		var r_in := Ri - 1.0
+		var wood := Color(0.42, 0.3, 0.2)
+		var slots := maxi(12, roundi(perim / 0.5))
+		var layers: Array = floors.duplicate()
+		layers.append(top)
+		for y: float in layers:
+			var is_top: bool = y == top
+			_dim = 1.0 if is_top else 0.8
+			var mat := _stone.lightened(0.02) if is_top else wood
+			kit.add_primitive(MeshKit.cylinder(r_in + 0.02, r_in + 0.02, 0.2, 18), Transform3D(Basis(), o3 + Vector3(0, y - 0.1, 0)), Color(mat, _dim), 0.0, 0.05)
+			var disc := CollisionShape3D.new()
+			var cyl := CylinderShape3D.new()
+			cyl.radius = r_in
+			cyl.height = 0.2
+			disc.shape = cyl
+			disc.position = o3 + Vector3(0, y - 0.1, 0)
+			_shapes.add_child(disc)
+			if not round_body:   # the square room's corners, outside the stair's ring
+				for cx in [-1.0, 1.0]:
+					for cz in [-1.0, 1.0]:
+						var cxf := Transform3D(Basis(), o3 + Vector3(cx * (Ri - 0.25), y - 0.1, cz * (Ri - 0.25)))
+						_block(kit, Vector3(0.5, 0.2, 0.5), cxf, mat)
+						_solid(Vector3(0.5, 0.2, 0.5), cxf)
+			for i in slots:
+				var s := perim * (i + 0.5) / slots
+				var clash := false
+				for ty: float in tread_y.call(s):
+					if ty > y - 2.45 and ty < y + 0.05:   # (head room going up past it: the floor's 0.2 thick)
+						clash = true
+				if clash:
+					continue
+				var at: Array = _tread_at(true, s, rs)
+				var p2: Vector2 = at[0]
+				var out: Vector2 = at[1]
+				var xf := Transform3D(Basis(Vector3.UP, -atan2(out.y, out.x)), o3 + Vector3(p2.x, y - 0.1, p2.y))
+				_block(kit, Vector3(1.04, 0.2, perim / slots + 0.05), xf, mat.darkened(rng.randf_range(0.0, 0.08)), _mossy * 0.5 if is_top else 0.0)
+				_solid(Vector3(1.04, 0.2, perim / slots + 0.05), xf)
+		_dim = 1.0
+	# --- The top: corbels round the outside carrying a parapet a little wider than the tower, merlons along it.
+	var bite_hit := func(a: float) -> bool: return absf(angle_difference(a, bite_a)) < bite_w * 0.9
+	var pr := R + 0.16
+	var n3 := maxi(10, roundi(TAU * pr / 0.75)) if round_body else 16
+	for i in n3:
+		var a := TAU * (i + 0.5) / n3
+		var p: Vector2
+		var b: Basis
+		var w: float
+		var outv := Vector2(cos(a), sin(a))
+		if round_body:
+			p = Vector2(cos(a), sin(a)) * pr
+			b = Basis(Vector3.UP, -a)
+			w = TAU * pr / n3 * 1.04
+		else:
+			var side := i / 4
+			var k := i % 4
+			var out := Vector2(1, 0).rotated(side * PI * 0.5)
+			var along := Vector2(-out.y, out.x)
+			p = out * pr + along * (-pr + pr * 0.5 * (k + 0.5))
+			b = Basis(Vector3.UP, -side * PI * 0.5)
+			w = pr * 0.5 + 0.02
+			a = ang_of.call(p)
+			outv = out
+		if bite_hit.call(a) or (not with_stair and rng.randf() < 0.3):
+			continue
+		# The corbel under it.
+		var cp := p - outv * 0.12
+		_block(kit, Vector3(0.36, 0.34, 0.3), Transform3D(b, o3 + Vector3(cp.x, top - 0.42, cp.y)), _shade(rng).darkened(0.05), 0.0)
+		# The parapet course, and a merlon on every other one.
+		_block(kit, Vector3(0.42, 0.6, w), Transform3D(b, o3 + Vector3(p.x, top + 0.0, p.y)), _shade(rng), _mossy * 0.5)
+		_solid(Vector3(0.42, 0.9, w), Transform3D(b, o3 + Vector3(p.x, top + 0.15, p.y)))
+		if i % 2 == 0 and rng.randf() > 0.15:
+			var h := rng.randf_range(0.55, 0.75)
+			_block(kit, Vector3(0.42, h, w * 0.92), Transform3D(b, o3 + Vector3(p.x, top + 0.3 + h * 0.5, p.y)), _shade(rng), _mossy)
+			_solid(Vector3(0.42, h, w * 0.92), Transform3D(b, o3 + Vector3(p.x, top + 0.3 + h * 0.5, p.y)))
+	# Vines down the outside in damp country, and what's fallen off the top below.
+	if _mossy > 0.3:
+		for k in rng.randi_range(2, 4):
+			var a := rng.randf() * TAU
+			if absf(angle_difference(a, door_a)) < 0.5:
+				continue
+			_vine(kit, rng, o3 + Vector3(cos(a), 0, sin(a)) * (R + 0.04) + Vector3(0, top - 0.5, 0), Vector3(cos(a), 0, sin(a)), rng.randf_range(2.0, minf(height * 0.6, 7.0)))
+	_rubble(kit, rng, c + Vector2(cos(bite_a), sin(bite_a)) * (R + 1.5), 2.5, rng.randi_range(5, 9))
+	_rubble(kit, rng, c, R + 3.5, rng.randi_range(3, 6))
+	# The chest: on the top, across from where the stair comes up.
+	var end_at: Array = _tread_at(true, end_s, rs) if with_stair else [Vector2(cos(door_a), sin(door_a)) * rs, Vector2(cos(door_a), sin(door_a))]
+	var ea: float = ang_of.call(end_at[0] as Vector2)
+	var chest_a := ea + PI
+	var cr := minf(Ri - 1.4, 0.9) if with_stair else 0.0
+	var cy := top if with_stair else base
+	return Transform3D(Basis(Vector3.UP, -chest_a + PI * 0.5), o3 + Vector3(cos(chest_a), 0, sin(chest_a)) * maxf(cr, 0.0) + Vector3(0, cy, 0))
 
 
 # --- Cave vaults --------------------------------------------------------------------------------
