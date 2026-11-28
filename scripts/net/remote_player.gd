@@ -56,7 +56,7 @@ func setup(pname: String, look: Dictionary) -> void:
 	_label = Label3D.new()
 	_label.text = pname
 	_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	_label.position = Vector3(0, 2.05 + (0.15 if Avatar.HATS[l.hat] in ["Straw hat", "Feather"] else 0.0), 0)
+	_label.position = Vector3(0, 2.05 + (0.15 if Avatar.HATS[l.hat] in ["Straw hat", "Beanie"] else 0.0), 0)
 	_label.font_size = 40
 	_label.pixel_size = 0.006
 	_label.outline_size = 10

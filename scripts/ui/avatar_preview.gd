@@ -1,7 +1,7 @@
 class_name AvatarPreview
 extends SubViewportContainer
 ## Your character as friends will see them (see Avatar), turning slowly on a little stage of their own: the
-## Play with Friends screen shows it while you choose how you look.
+## Profile screen shows it while you choose how you look.
 
 var _viewport: SubViewport
 var _figure: Node3D

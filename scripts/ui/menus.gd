@@ -72,6 +72,7 @@ class TitleScreen extends Control:
 	signal new_world_pressed
 	signal load_world_pressed
 	signal multiplayer_pressed
+	signal profile_pressed
 	signal settings_pressed
 
 	var _continue: Button
@@ -101,7 +102,7 @@ class TitleScreen extends Control:
 		_continue_info = UITheme.label("", 15, UITheme.INK_DIM)
 		_continue_info.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		col.add_child(_continue_info)
-		for entry in [["New World", new_world_pressed], ["Load World", load_world_pressed], ["Play with Friends", multiplayer_pressed], ["Settings", settings_pressed]]:
+		for entry in [["New World", new_world_pressed], ["Load World", load_world_pressed], ["Play with Friends", multiplayer_pressed], ["Profile", profile_pressed], ["Settings", settings_pressed]]:
 			var b := UITheme.button(entry[0], false, 380)
 			var sig: Signal = entry[1]
 			b.pressed.connect(func() -> void: sig.emit())
@@ -794,67 +795,36 @@ class MultiplayerBox extends VBoxContainer:
 		_who.text = ("Here: " + ", ".join(names)) if not names.is_empty() else ("Waiting for friends..." if Net.is_host() else "")
 
 
-## Title screen: who you are to friends (your name, and how you look: see Avatar), and joining a friend's world by
-## code. (What you choose here is what friends see, whether you host or join.)
+## Title screen: joining a friend's world, by code or from the games on this Wi-Fi. (Who you are to friends, your
+## name and how you look, is on the Profile screen.)
 class MultiplayerPanel extends Control:
 	signal back_pressed
+	signal profile_pressed
 
-	var _name: LineEdit
 	var _code: LineEdit
 	var _status: Label
 	var _join: Button
 	var _games: VBoxContainer
-	var _preview: AvatarPreview
-	var _swatch_sets := {}    ## look key -> [Button]
-	var _cyclers := {}        ## look key -> [Label, names]
+	var _who: Label
 
 	func _ready() -> void:
 		set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 		Menus._dim(self, 0.25)
-		var col := Menus._card(self, Vector2(1100, 0), 8)
+		var col := Menus._card(self, Vector2(640, 0), 8)
 		col.add_child(UITheme.heading("Play with Friends", 38))
 		col.add_child(UITheme.divider())
-		# Two sides: you (how friends will see you, whether you host or join) and joining a game.
-		var sides := HBoxContainer.new()
-		sides.add_theme_constant_override("separation", 22)
-		col.add_child(sides)
-		var you := HBoxContainer.new()
-		you.add_theme_constant_override("separation", 14)
-		sides.add_child(you)
-		_preview = AvatarPreview.new(Vector2i(170, 250))
-		you.add_child(_preview)
-		var edit := VBoxContainer.new()
-		edit.add_theme_constant_override("separation", 6)
-		edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		_name = LineEdit.new()
-		_name.max_length = 20
-		_name.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		_name.text_changed.connect(func(t: String) -> void:
-			Settings.player_name = t.strip_edges()
-			Settings.save_settings())
-		edit.add_child(_line("Name", _name))
-		edit.add_child(_line("Shirt", _swatches_for("shirt", Settings.PLAYER_COLORS)))
-		edit.add_child(_line("Skin", _swatches_for("skin", Avatar.SKINS)))
-		edit.add_child(_line("Hair", _cycler("hair", Avatar.HAIR_STYLES)))
-		edit.add_child(_line("Hair colour", _swatches_for("hair_color", Avatar.HAIR_COLORS)))
-		var dice := UITheme.button("Randomise", false, 130)
-		dice.pressed.connect(func() -> void:
-			var rng := RandomNumberGenerator.new()
-			rng.randomize()
-			Settings.player_look = Avatar.random(rng)
-			Settings.player_color = int(Settings.player_look.shirt)
-			Settings.save_settings()
-			_refresh_look())
-		var hat_row := _line("Hat", _cycler("hat", Avatar.HATS))
-		hat_row.add_child(dice)
-		edit.add_child(hat_row)
-		you.add_child(edit)
-		sides.add_child(VSeparator.new())
+		# Who you'll be: your name, and where to change it (and how you look).
+		_who = UITheme.label("", 17, UITheme.INK)
+		_who.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		_who.clip_text = true
+		var edit := UITheme.button("Edit profile", false, 170)
+		edit.pressed.connect(func() -> void: profile_pressed.emit())
+		col.add_child(Menus._row([_who, edit]))
+		col.add_child(Menus._spacer(2))
 		var right := VBoxContainer.new()
 		right.add_theme_constant_override("separation", 8)
-		right.custom_minimum_size = Vector2(380, 0)
-		right.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		sides.add_child(right)
+		right.custom_minimum_size = Vector2(560, 0)
+		col.add_child(right)
 		right.add_child(UITheme.label("Join a friend: enter their invite code", 16, UITheme.INK_DIM))
 		_code = LineEdit.new()
 		_code.placeholder_text = "e.g. KQ7M-B3X"
@@ -870,12 +840,12 @@ class MultiplayerPanel extends Control:
 		right.add_child(_games)
 		_status = UITheme.label("", 15, UITheme.ACCENT)
 		_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		_status.custom_minimum_size = Vector2(360, 0)
+		_status.custom_minimum_size = Vector2(540, 0)
 		right.add_child(_status)
 		right.add_child(Menus._spacer(4))
-		var host_note := UITheme.label("To host: start or load a world with \"Open to friends\" switched on, or open it from the pause menu at any time. You'll get a code to share. Friends see you as you look here.", 14, UITheme.INK_DIM)
+		var host_note := UITheme.label("To host: start or load a world with \"Open to friends\" switched on, or open it from the pause menu at any time. You'll get a code to share. Friends see you as you look on your Profile.", 14, UITheme.INK_DIM)
 		host_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		host_note.custom_minimum_size = Vector2(360, 0)
+		host_note.custom_minimum_size = Vector2(540, 0)
 		right.add_child(host_note)
 		col.add_child(UITheme.divider())
 		var back := UITheme.button("Back", false, 160)
@@ -892,10 +862,10 @@ class MultiplayerPanel extends Control:
 		_refresh_games()
 
 	func open() -> void:
-		_name.text = Settings.player_name
+		var pname := Settings.player_name.strip_edges()
+		_who.text = "Playing as  %s" % (pname if pname != "" else "Wanderer")
 		_status.text = ""
 		_join.disabled = false
-		_refresh_look()
 		Net.start_listening()
 		_refresh_games()
 		show()
@@ -933,6 +903,78 @@ class MultiplayerPanel extends Control:
 				Net.join(address))
 			row.add_child(b)
 			_games.add_child(row)
+
+	func _do_join() -> void:
+		if _code.text.strip_edges() == "":
+			_status.text = "Enter your friend's code first."
+			return
+		if Settings.player_name.strip_edges() == "":
+			Settings.player_name = "Wanderer"
+		_join.disabled = true
+		if not Net.join(_code.text):
+			_join.disabled = false
+
+
+
+
+## Title screen: who you are to friends, your name and how you look (see Avatar), with you turning on a little stage
+## as you choose. (Friends see you like this whether you host or join.)
+class ProfilePanel extends Control:
+	signal back_pressed
+
+	var _name: LineEdit
+	var _preview: AvatarPreview
+	var _swatch_sets := {}    ## look key -> [Button]
+	var _cyclers := {}        ## look key -> [Label, names]
+
+	func _ready() -> void:
+		set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		Menus._dim(self, 0.25)
+		var col := Menus._card(self, Vector2(860, 0), 5)
+		col.add_child(UITheme.heading("Profile", 38))
+		col.add_child(UITheme.label("How your friends see you in their worlds, and in yours.", 16, UITheme.INK_DIM))
+		col.add_child(UITheme.divider())
+		var you := HBoxContainer.new()
+		you.add_theme_constant_override("separation", 18)
+		col.add_child(you)
+		_preview = AvatarPreview.new(Vector2i(230, 330))
+		you.add_child(_preview)
+		var edit := VBoxContainer.new()
+		edit.add_theme_constant_override("separation", 8)
+		edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		edit.alignment = BoxContainer.ALIGNMENT_CENTER
+		_name = LineEdit.new()
+		_name.max_length = 20
+		_name.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		_name.placeholder_text = "Wanderer"
+		_name.text_changed.connect(func(t: String) -> void:
+			Settings.player_name = t.strip_edges()
+			Settings.save_settings())
+		edit.add_child(_line("Name", _name))
+		edit.add_child(_line("Hair", _cycler("hair", Avatar.HAIR_STYLES)))
+		edit.add_child(_line("Hat", _cycler("hat", Avatar.HATS)))
+		edit.add_child(_line("Shirt", _swatches_for("shirt", Settings.PLAYER_COLORS)))
+		edit.add_child(_line("Skin", _swatches_for("skin", Avatar.SKINS)))
+		edit.add_child(_line("Hair colour", _swatches_for("hair_color", Avatar.HAIR_COLORS)))
+		var dice := UITheme.button("Randomise", false, 160)
+		dice.pressed.connect(func() -> void:
+			var rng := RandomNumberGenerator.new()
+			rng.randomize()
+			Settings.player_look = Avatar.random(rng)
+			Settings.player_color = int(Settings.player_look.shirt)
+			Settings.save_settings()
+			_refresh_look())
+		edit.add_child(Menus._row([Menus._spacer(0, 114), dice]))
+		you.add_child(edit)
+		col.add_child(UITheme.divider())
+		var back := UITheme.button("Back", false, 160)
+		back.pressed.connect(func() -> void: back_pressed.emit())
+		col.add_child(Menus._row([back]))
+
+	func open() -> void:
+		_name.text = Settings.player_name
+		_refresh_look()
+		show()
 
 	## A row of the character editor: its name on the left, the control on the right.
 	func _line(title: String, control: Control) -> HBoxContainer:
@@ -997,17 +1039,6 @@ class MultiplayerPanel extends Control:
 		for key: String in _cyclers:
 			(_cyclers[key][0] as Label).text = String(_cyclers[key][1][int(l[key])])
 		_preview.set_look(l)
-
-	func _do_join() -> void:
-		if _code.text.strip_edges() == "":
-			_status.text = "Enter your friend's code first."
-			return
-		if Settings.player_name.strip_edges() == "":
-			Settings.player_name = "Wanderer"
-		_join.disabled = true
-		if not Net.join(_code.text):
-			_join.disabled = false
-
 
 ## How to play: the controls (as the player has them bound) and the few things worth knowing to get going.
 class HelpCard extends Control:

@@ -22,6 +22,8 @@ var _loading: Menus.LoadingScreen
 var _inventory: InventoryUI.InventoryPanel
 var _debug_items: Menus.DebugItems
 var _multiplayer: Menus.MultiplayerPanel
+var _profile: Menus.ProfilePanel
+var _profile_from_friends := false   ## the profile was opened from Play with Friends (Back goes back there)
 var _wildlife: Node3D
 var _spawn := Vector3.ZERO
 var _load_pos := Vector3.ZERO       ## where the player will appear once loading finishes
@@ -94,6 +96,23 @@ func _ready() -> void:
 	_title.multiplayer_pressed.connect(func() -> void:
 		_title.hide()
 		_multiplayer.open())
+	_profile = Menus.ProfilePanel.new()
+	root.add_child(_profile)
+	_profile.hide()
+	_title.profile_pressed.connect(func() -> void:
+		_title.hide()
+		_profile_from_friends = false
+		_profile.open())
+	_multiplayer.profile_pressed.connect(func() -> void:
+		_multiplayer.hide()
+		_profile_from_friends = true
+		_profile.open())
+	_profile.back_pressed.connect(func() -> void:
+		_profile.hide()
+		if _profile_from_friends:
+			_multiplayer.open()
+		else:
+			_back_to_title_menu())
 
 	_title.continue_pressed.connect(func() -> void:
 		var saves := SaveManager.list_saves()
@@ -150,6 +169,7 @@ func _ready() -> void:
 		if state != State.TITLE:
 			_to_title()
 		_multiplayer.hide()
+		_profile.hide()
 		_title.show()
 		_title.show_message(reason))
 	Net.player_message.connect(func(t: String) -> void:
@@ -322,6 +342,7 @@ func _join_world(snap: Dictionary) -> void:
 	var p: Array = _pending_player.get("pos", [])
 	var pos := Vector3(p[0], p[1], p[2]) if p.size() == 3 else _spawn
 	_multiplayer.hide()
+	_profile.hide()
 	_title.hide()
 	_start_loading(pos, "Joining %s's world:" % Net.host_name())
 
@@ -364,6 +385,7 @@ func _back_to_title_menu() -> void:
 	_new_world.hide()
 	_load.hide()
 	_multiplayer.hide()
+	_profile.hide()
 	_title.show()
 	_title.refresh()
 
@@ -537,6 +559,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		_toggle_map(false)
 	elif _journal.visible:
 		_toggle_journal(false)
+	elif _profile.visible:
+		_profile.back_pressed.emit()   # (back to wherever it was opened from)
 	elif _new_world.visible or _load.visible or _multiplayer.visible:
 		_back_to_title_menu()
 	elif state == State.PLAYING:
