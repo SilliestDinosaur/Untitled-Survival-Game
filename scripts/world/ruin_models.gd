@@ -739,7 +739,7 @@ func _steps(kit: MeshKit, rng: RandomNumberGenerator, edge: Vector2, out: Vector
 		var p := edge + out * ((steps - 1 - k + 0.5) * 0.42)
 		var a := p + side * width * 0.5
 		var b := p - side * width * 0.5
-		var bottom := minf(_gy(a.x, a.y), _gy(b.x, b.y)) - 0.3
+		var bottom := minf(minf(_gy(a.x, a.y), _gy(b.x, b.y)) - 0.3, y - 0.2)   # (never inside out where the ground's high)
 		var basis := Basis(Vector3.UP, -atan2(side.y, side.x))
 		var xf := Transform3D(basis, Vector3(p.x, (y + bottom) * 0.5, p.y))
 		_block(kit, Vector3(width, y - bottom, 0.43), xf, _shade(rng), _mossy * 0.7)

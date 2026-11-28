@@ -63,6 +63,7 @@ func _process(_d: float) -> bool:
 			var voxel_chunks := 0
 			var bad_chunks := 0
 			var max_dev := 0.0
+			var worst_at := Vector3.ZERO
 			var edge_count := {}
 			var patch_min := Vector2(INF, INF)
 			var patch_max := Vector2(-INF, -INF)
@@ -86,7 +87,9 @@ func _process(_d: float) -> bool:
 						if _CavesScript.void_distance(plan, w) < 2.5:
 							continue
 						var g: float = gen.get_height(w.x, w.z)
-						max_dev = maxf(max_dev, absf(w.y - g))
+						if absf(w.y - g) > max_dev:
+							max_dev = absf(w.y - g)
+							worst_at = w
 					# Edges by world position, to join chunks that share a border.
 					var t := 0
 					while t + 2 < idx.size():
@@ -125,7 +128,7 @@ func _process(_d: float) -> bool:
 			print("PATCH chunks voxel %d/9  edges %d  open inside %d  open at patch edge %d  max surface deviation %.3f m" % [voxel_chunks, total, open, near_edge, max_dev])
 			_check(voxel_chunks == 9, "all nine chunks around the mouth are solid ground")
 			_check(open == 0, "no holes between the cave chunks (%d open edges)" % open)
-			_check(max_dev < 1.25, "the solid ground sits on the ground height away from caves (worst %.2f m on a cliff)" % max_dev)
+			_check(max_dev < 1.25, "the solid ground sits on the ground height away from caves (worst %.2f m on a cliff, at %s)" % [max_dev, worst_at])
 			return _finish()
 	return false
 

@@ -392,7 +392,12 @@ func _build_dressing(plan: Dictionary, rng: RandomNumberGenerator) -> void:
 		var at: Vector3 = lk[0]
 		var lr: float = lk[1]
 		var a := _area(at)
-		(a.water as MeshKit).add_primitive(MeshKit.cylinder(lr, lr, 0.04, 40), Transform3D(Basis(), at - Vector3(0, 0.02, 0)), Color(0.1, 0.26, 0.3), 0.0, 0.0)
+		# (Reaching a little in under the shore all round: the built floor rounds off at the bowl's rim, and the water's
+		# edge must never show over it.)
+		if lk.size() > 3 and not (lk[3] as PackedVector2Array).is_empty():
+			_water_fan(a.water, at, lk[3], Color(0.1, 0.26, 0.3))
+		else:
+			(a.water as MeshKit).add_primitive(MeshKit.cylinder(lr + 0.35, lr + 0.35, 0.02, 40), Transform3D(Basis(), at - Vector3(0, 0.01, 0)), Color(0.1, 0.26, 0.3), 0.0, 0.0)
 		a.n.water += 1
 		var stones := int(lr * 5.0)
 		for k in stones:
@@ -488,16 +493,21 @@ func _build_dressing(plan: Dictionary, rng: RandomNumberGenerator) -> void:
 		_solid(self, foot + Vector3(0, hgt * 0.5, 0), Vector3(0.36, hgt, 0.36))
 		if k_lights < MAX_GLOW_LIGHTS and rng.randf() < 0.4:
 			_glow_light(top + Vector3(0, -0.4, 0), col, 0.7, 6.0)
-	# Still pools: dark water in a shallow basin, a rim of wet stones.
+	# Still pools: dark water in a shallow basin cut in the floor (see Caves._dress), a rim of wet stones round it.
 	for pool: Array in plan.pools:
-		var at: Vector3 = pool[0]
-		var pr: float = pool[1]
+		var at: Vector3 = pool[0]          # the water's surface, a little under the floor
+		var wr: float = pool[1]            # its reach (in under the rim)
+		var pr: float = pool[2] if pool.size() > 2 else wr   # the basin's rim
+		var fy: float = pool[3] if pool.size() > 3 else at.y
 		var a := _area(at)
-		(a.water as MeshKit).add_primitive(MeshKit.cylinder(pr, pr * 0.9, 0.06, 20), Transform3D(Basis(), at - Vector3(0, 0.03, 0)), Color(0.08, 0.17, 0.2), 0.0, 0.0)
+		if pool.size() > 4:
+			_water_fan(a.water, at, pool[4], Color(0.08, 0.17, 0.2))
+		else:
+			(a.water as MeshKit).add_primitive(MeshKit.cylinder(wr, wr, 0.02, 24), Transform3D(Basis(), at - Vector3(0, 0.01, 0)), Color(0.08, 0.17, 0.2), 0.0, 0.0)
 		a.n.water += 1
 		for k in 14:
 			var ang := TAU * k / 14.0 + rng.randf_range(-0.1, 0.1)
-			var p := at + Vector3(cos(ang) * pr, -0.04, sin(ang) * pr)
+			var p := Vector3(at.x, fy, at.z) + Vector3(cos(ang) * pr, -0.04, sin(ang) * pr)
 			(a.rock as MeshKit).add_primitive(MeshKit.sphere(rng.randf_range(0.12, 0.22), 6, 4), Transform3D(Basis().scaled(Vector3(1.3, 0.55, 1.0)), p),
 				_lit(pal.rock.darkened(0.25), p), 0.2, 0.03)
 		a.n.rock += 1
@@ -575,6 +585,19 @@ func _build_dressing(plan: Dictionary, rng: RandomNumberGenerator) -> void:
 
 
 
+## Still water: a level sheet at `at`'s height out to `outline` (round its middle; see Caves._water_shape).
+func _water_fan(kit: MeshKit, at: Vector3, outline: PackedVector2Array, col: Color) -> void:
+	var n := outline.size()
+	for i in n:
+		var a := Vector3(at.x, at.y, at.z)
+		var b := Vector3(outline[i].x, at.y, outline[i].y)
+		var c := Vector3(outline[(i + 1) % n].x, at.y, outline[(i + 1) % n].y)
+		if (c - a).cross(b - a).y > 0.0:   # facing up (Godot's front faces are clockwise)
+			kit.add_tri(a, b, c, col)
+		else:
+			kit.add_tri(a, c, b, col)
+
+
 func _glow_light(at: Vector3, col: Color, energy: float, rng_m: float) -> void:
 	k_lights += 1
 	var l := OmniLight3D.new()
@@ -600,7 +623,7 @@ func _commit_areas() -> void:
 	for key: Vector2i in _areas:
 		var a: Dictionary = _areas[key]
 		for part: String in ["rock", "glow", "water"]:
-			if int(a.n[part]) == 0:
+			if int(a.n[part]) == 0 or (a[part] as MeshKit).verts.is_empty():
 				continue
 			var mi := MeshInstance3D.new()
 			var centre: Vector3 = a.centre

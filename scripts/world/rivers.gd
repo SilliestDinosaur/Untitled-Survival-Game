@@ -21,6 +21,7 @@ const LIP := 0.35           ## the bank's lip: an extra rise of this much over L
 const LIP_RUN := 3.2       ## (together with BANK, the steepest the bank gets is about 25 degrees)
 const END_RISE := 1.6      ## how fast a stretch's cut rises past its ends (rise per metre)
 const REACH := 28.0        ## how far past the water's edge a valley may reach before it blends back into the land
+const BANK_KEEP := 1.4      ## metres past the water's edge where the ground stands at least a little over the water
 const MAX_CUT := 13.0      ## a river ends (in a pond) rather than cut deeper than this below the land it runs into
 const FLOW_BIG := 1.3      ## metres per second the big rivers flow (the streams half that)
 
@@ -40,7 +41,61 @@ static func plan(gen: WorldGen) -> Dictionary:
 		_add_river(gen, rng, out, src, true)
 	for src: Vector2 in small:
 		_add_river(gen, rng, out, src, false)
+	for hd: Dictionary in out.heads:
+		# Where its sheet ends: under the river at the outlet's corners too (a spring out of a rock face runs straight
+		# down a cascade, and the river can already be lower there than at the outlet's middle).
+		var low := float(hd.out_s)
+		var dir := ((hd.out_p as Vector2) - (hd.c as Vector2)).normalized()
+		var side := Vector2(-dir.y, dir.x)
+		for k in [-1.0, 1.0]:
+			var q: Vector2 = (hd.out_p as Vector2) + side * k * (float(hd.out_w) + 0.7)
+			var sf := surface_at(out, q.x, q.y)
+			if sf > -INF:
+				low = minf(low, sf)
+		hd["sheet_low"] = low
+		hd["hull"] = _head_hull(hd)
+		hd["bank_hull"] = _head_hull(hd, 1.2)   # (a little wider: the ground at the sheet's very edge too)
 	return out
+
+
+## A spring's water outline: round its pool and out along its outlet (see _head_water), as a polygon (xz).
+static func _head_hull(hd: Dictionary, grow := 0.0) -> PackedVector2Array:
+	var c: Vector2 = hd.c
+	var r: float = float(hd.r) + 0.6 + grow
+	var op: Vector2 = hd.out_p
+	var dir := (op - c).normalized()
+	var side := Vector2(-dir.y, dir.x)
+	var ow := float(hd.out_w) + 0.7 + grow
+	var pts := PackedVector2Array()
+	for k in 28:
+		var a := TAU * k / 28.0
+		pts.append(c + Vector2(cos(a), sin(a)) * r)
+	pts.append(op + side * ow)
+	pts.append(op - side * ow)
+	var hull := Geometry2D.convex_hull(pts)
+	hull.remove_at(hull.size() - 1)   # (the hull repeats its first point at the end)
+	# Its long edges split into metre pieces, so the sheet can follow the river's water down along them.
+	var fine := PackedVector2Array()
+	for i in hull.size():
+		var a := hull[i]
+		var b := hull[(i + 1) % hull.size()]
+		var n := maxi(1, ceili(a.distance_to(b)))
+		for k in n:
+			fine.append(a.lerp(b, float(k) / n))
+	return fine
+
+
+## The height of a spring's water sheet at q: level over the pool, easing down toward its outlet's end.
+static func _head_sheet(hd: Dictionary, q: Vector2) -> float:
+	var c: Vector2 = hd.c
+	var r: float = float(hd.r) + 0.6
+	var op: Vector2 = hd.out_p
+	var dir := (op - c).normalized()
+	var top := float(hd.surface) - 0.04
+	var low := float(hd.get("sheet_low", hd.out_s)) - 0.06
+	var reach := maxf((op - c).length() - r * 0.5, 0.1)
+	var along := clampf(((q - c).dot(dir) - r * 0.5) / reach, 0.0, 1.0)
+	return lerpf(top, minf(top, low), along)
 
 
 ## High spots well inside the island to start rivers from, the highest first, at least `apart` from each other and
@@ -313,6 +368,9 @@ static func carve(plan: Dictionary, x: float, z: float, land: float) -> float:
 		return land
 	var p := Vector2(x, z)
 	var out := land
+	var in_water := false
+	var bank := -INF   # the least the ground may be here: a bank just outside the water at least as high as it
+	var cap := INF     # and the most a bank may be built up to: no steeper than 1 in 1 up from any water near
 	for si: int in list:
 		var sf: float
 		var w: float
@@ -335,6 +393,7 @@ static func carve(plan: Dictionary, x: float, z: float, land: float) -> float:
 			# its downstream end: the next stretch (as low or lower) carries on from there, and raising it would heap
 			# up the outside of every bend, a crease up the bank and a spit of land poking out of the water.
 			beyond = maxf(-raw_t, 0.0) * sqrt(len2)
+
 		var reach := REACH
 		if si < 0:
 			var pd: Array = plan.ponds[-1 - si]
@@ -346,6 +405,15 @@ static func carve(plan: Dictionary, x: float, z: float, land: float) -> float:
 				reach = pd[4]   # a spring's pool: a short bank, the rise behind it left standing
 		if d > w + reach:
 			continue
+		cap = minf(cap, sf + 0.15 + maxf(d - w, 0.0))
+		if d < w:
+			in_water = true
+		elif sf > Game.SEA_LEVEL + 0.15:
+			# (Sloping away past the keep at a walkable 0.7 down per metre, and eased down into the land before the
+			# valley's reach ends: never a step.)
+			var need := sf + 0.15 - maxf(d - w - BANK_KEEP, 0.0) * 0.7
+			need = lerpf(need, minf(need, land), smoothstep(w + reach - 4.0, w + reach, d))
+			bank = maxf(bank, need)
 		var prof: float
 		if d < w:
 			var u := d / w
@@ -357,6 +425,31 @@ static func carve(plan: Dictionary, x: float, z: float, land: float) -> float:
 		if beyond > 0.0:
 			prof += beyond * END_RISE
 		out = minf(out, prof)
+	# Where the land falls away beside the water (a river along a hillside, a pond on a slope), the ground is built up
+	# into a bank: never lower than the water just past its edge, so the water's edge is never seen hanging in the air.
+	# (Not in any water itself: a joining river's channel, a pond, stay open.)
+	if not in_water:
+		bank = minf(bank, cap)   # (where a cascade drops from one stretch to the next, a slope down, not a cliff)
+		# Under a spring's water sheet where it isn't over the pool or its outlet (the corners of its outline on a
+		# slope): the ground stands just over the sheet, so it's hidden.
+		for hd: Dictionary in plan.get("heads", []):
+			if not hd.has("bank_hull"):
+				continue
+			var c: Vector2 = hd.c
+			if p.distance_squared_to(c) > pow((hd.out_p as Vector2).distance_to(c) + float(hd.r) + 24.0, 2.0):
+				continue
+			var hull: PackedVector2Array = hd.bank_hull
+			var out_d := 0.0   # how far outside the outline (0 inside), sloping the ground away from it
+			if not Geometry2D.is_point_in_polygon(p, hull):
+				out_d = 1e9
+				for i in hull.size():
+					out_d = minf(out_d, p.distance_to(Geometry2D.get_closest_point_to_segment(p, hull[i], hull[(i + 1) % hull.size()])))
+			if out_d < 24.0:
+				var need := _head_sheet(hd, p) + 0.12 - out_d * 0.7
+				need = lerpf(need, minf(need, land), smoothstep(18.0, 24.0, out_d))
+				bank = maxf(bank, need)
+		if bank > out:
+			out = bank
 	return out
 
 
@@ -509,7 +602,7 @@ static func build_meshes(plan: Dictionary, parent: Node3D, sea_material: ShaderM
 	for hd: Dictionary in plan.get("heads", []):
 		_dress_head(gen, hd, rng, mat, parent)
 	for hd: Dictionary in plan.get("heads", []):
-		parent.add_child(_head_water(hd))
+		parent.add_child(_head_water(plan, hd))
 	for pd: Array in plan.ponds:
 		if pd.size() > 5:
 			continue   # a spring's pool: its water is drawn with its outlet (see _head_water)
@@ -915,24 +1008,17 @@ static func _dress_head(gen: WorldGen, hd: Dictionary, rng: RandomNumberGenerato
 ## A spring's pool and its outlet as one sheet of still water: the round pool, drawn out into a funnel that narrows
 ## to the river's width where the river has fully taken over (it fades in over this, see _ribbon). Just under the
 ## river's water where they overlap, so they don't flicker.
-static func _head_water(hd: Dictionary) -> MeshInstance3D:
+static func _head_water(plan: Dictionary, hd: Dictionary) -> MeshInstance3D:
 	var c: Vector2 = hd.c
 	var r: float = float(hd.r) + 0.6
 	var op: Vector2 = hd.out_p
 	var dir := (op - c).normalized()
 	var side := Vector2(-dir.y, dir.x)
 	var ow := float(hd.out_w) + 0.7
-	var pts := PackedVector2Array()
-	for k in 28:
-		var a := TAU * k / 28.0
-		pts.append(c + Vector2(cos(a), sin(a)) * r)
-	pts.append(op + side * ow)
-	pts.append(op - side * ow)
-	var hull := Geometry2D.convex_hull(pts)
-	hull.remove_at(hull.size() - 1)   # (the hull repeats its first point at the end)
+	var hull: PackedVector2Array = hd.hull if hd.has("hull") else _head_hull(hd)
 	var tris := Geometry2D.triangulate_polygon(hull)
 	var top := float(hd.surface) - 0.04
-	var low := float(hd.out_s) - 0.06
+	var low := float(hd.get("sheet_low", hd.out_s)) - 0.06
 	var reach := maxf((op - c).length() - r * 0.5, 0.1)
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
@@ -941,8 +1027,15 @@ static func _head_water(hd: Dictionary) -> MeshInstance3D:
 		var q: Vector2 = hull[k]
 		# Level over the pool, easing down toward the outlet's end to sit under the river there.
 		var along := clampf(((q - c).dot(dir) - r * 0.5) / reach, 0.0, 1.0)
+		var y := lerpf(top, minf(top, low), along)
+		# Over the river's own water (past the pool) the sheet stays just under it: where the river has already
+		# dropped away (a cascade out of the spring) the sheet's edge doesn't hang over it.
+		if (q - c).length() > r - 0.2:
+			var ws := surface_at(plan, q.x, q.y)
+			if ws > -INF and ws < y + 0.05:
+				y = ws - 0.05
 		st.set_normal(Vector3.UP)
-		st.add_vertex(Vector3(q.x, lerpf(top, minf(top, low), along), q.y) - centre)
+		st.add_vertex(Vector3(q.x, y, q.y) - centre)
 	var mi := MeshInstance3D.new()
 	mi.mesh = st.commit()
 	mi.material_override = pond_material

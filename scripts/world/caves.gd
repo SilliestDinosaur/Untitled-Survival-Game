@@ -402,18 +402,227 @@ static func plan(gen: WorldGen) -> Dictionary:
 				buckets[key].append(si)
 	var out := {"entrances": spots, "roots": roots, "nodes": nodes, "rooms": rooms, "chests": chests,
 		"glow": glow, "segs": segs, "buckets": buckets, "lakes": lakes, "crystal_rooms": crystal_rooms}
-	# Each piece's bounding ball (centre, radius), for skipping far pieces in the distance lookups.
-	var bounds := PackedVector4Array()
-	for sg: Array in segs:
-		var c: Vector3 = ((sg[0] as Vector3) + (sg[1] as Vector3)) * 0.5
-		var rad: float = (sg[0] as Vector3).distance_to(sg[1]) * 0.5 + maxf(float(sg[2]), float(sg[3]))
-		bounds.append(Vector4(c.x, c.y, c.z, rad))
-	out.bounds = bounds
+	_bound(out)
 	timing["buckets"] = (Time.get_ticks_usec() - _t) / 1000.0
 	_t = Time.get_ticks_usec()
 	_dress(out, gen, walk)
+	_dress_more(out, gen)
 	timing["dress"] = (Time.get_ticks_usec() - _t) / 1000.0
 	return out
+
+
+# --- More in the caves: old mine workings, lost explorers, waterfalls ----------------------------------------------
+# Worked out last, with random numbers of their own, so they never move anything planned before them (tunnels,
+# chests, ore and stalagmites keep their places and ids in a world that already exists; the ore added here goes on
+# the end of the list).
+
+const MINE_STRETCHES := 26
+const MAX_REMAINS := 10
+const REMAINS_KEY := 1000   ## an explorer's pack opens as cave_chest_<REMAINS_KEY + i>
+
+##   mines:   [[a, b, floor at a, floor at b, radius at a, radius at b]] tunnel pieces shored with timber, railed
+##   remains: [[floor spot, facing (yaw, back to the wall)]] an explorer who never got out, and their pack
+##   falls:   [[top (the crack in the ceiling), water level, width]] water pouring into a pool or lake
+static func _dress_more(plan: Dictionary, gen: WorldGen) -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash([Game.world_seed, "cave extras"])
+	var mouths: Array = plan.entrances
+	var busy: Array = []   # spots to keep clear: chests, camps, vaults, lairs, pools, lakes
+	busy.append_array(plan.chests)
+	for cp: Array in plan.get("camps", []):
+		busy.append(cp[0])
+	for v: Array in plan.get("vaults", []):
+		busy.append(v[0])
+	busy.append_array(plan.get("lairs", []))
+	for pl: Array in plan.get("pools", []):
+		busy.append(pl[0])
+	for lk: Array in plan.get("lakes", []):
+		busy.append(lk[0])
+	var clear_of := func(p: Vector3, reach: float) -> bool:
+		for q: Vector3 in busy:
+			if p.distance_to(q) < reach:
+				return false
+		return true
+	# Mine workings: tunnel pieces, level enough and of a mine's size, away from the mouths; near the old miners'
+	# camps first, then here and there.
+	var cands: Array = []
+	for si in plan.segs.size():
+		var sg: Array = plan.segs[si]
+		if float(sg[6]) <= NO_FLOOR * 0.5 or float(sg[8]) < NO_CEILING * 0.5:
+			continue   # a lake's basin, a pool's, a rift
+		var a: Vector3 = sg[0]
+		var b: Vector3 = sg[1]
+		var flat := Vector2(b.x - a.x, b.z - a.z).length()
+		if flat < 3.5 or float(sg[4]) < 14.0 or float(sg[5]) < 14.0:
+			continue
+		var ra := float(sg[2])
+		var rb := float(sg[3])
+		if ra < 1.35 or rb < 1.35 or ra > 2.6 or rb > 2.6:
+			continue
+		if absf(float(sg[7]) - float(sg[6])) / flat > 0.22:
+			continue
+		var fa := Vector3(a.x, float(sg[6]), a.z)
+		var fb := Vector3(b.x, float(sg[7]), b.z)
+		if not clear_of.call((fa + fb) * 0.5, 6.0) or _near_air(gen, mouths, fa + Vector3(0, 2.0, 0)) or _near_air(gen, mouths, fb + Vector3(0, 2.0, 0)):
+			continue
+		var near_camp := 1e9
+		for cp: Array in plan.get("camps", []):
+			near_camp = minf(near_camp, (cp[0] as Vector3).distance_to((fa + fb) * 0.5))
+		cands.append([near_camp + rng.randf() * 30.0, [a, b, fa, fb, ra, rb]])
+	cands.sort_custom(func(x: Array, y: Array) -> bool: return float(x[0]) < float(y[0]))
+	var mines: Array = []
+	for cd: Array in cands:
+		if mines.size() >= MINE_STRETCHES:
+			break
+		mines.append(cd[1])
+	# Ore along the mine walls (on the end of the ore list: the ids of the ore already planned stay as they were).
+	var added := 0
+	for m: Array in mines:
+		if added >= 40:
+			break
+		var fa: Vector3 = m[2]
+		var fb: Vector3 = m[3]
+		var along := (fb - fa)
+		along.y = 0.0
+		var side := along.normalized().cross(Vector3.UP)
+		for k in 2:
+			if rng.randf() < 0.45:
+				continue
+			var p := fa.lerp(fb, rng.randf_range(0.2, 0.8)) + side * (1.0 if rng.randf() < 0.5 else -1.0) * float(m[4]) * 0.55 + Vector3(0, 0.3, 0)
+			var at: Variant = settle(plan, p, 0.4)
+			if at == null:
+				continue
+			plan.ores.append([at, "ore_t3" if rng.randf() < 0.35 else "ore_t2"])
+			added += 1
+	plan.mines = mines
+	# Lost explorers: in the deeper chambers, sitting back against a wall.
+	var remains: Array = []
+	var nodes: Array = plan.nodes
+	var order: Array = range(nodes.size())
+	for i in range(order.size() - 1, 0, -1):
+		var j := rng.randi() % (i + 1)
+		var t: int = order[i]
+		order[i] = order[j]
+		order[j] = t
+	for ni: int in order:
+		if remains.size() >= MAX_REMAINS:
+			break
+		var n: Dictionary = nodes[ni]
+		if float(n.r) < 1.6:
+			continue
+		var c: Vector3 = n.p
+		var dir := Vector3(cos(rng.randf() * TAU), 0, sin(rng.randf() * TAU)).normalized()
+		var fl: Variant = floor_at(plan, c)
+		if fl == null:
+			continue
+		var w: Variant = wall_at(plan, (fl as Vector3) + Vector3(0, 0.6, 0), dir)
+		if w == null:
+			continue
+		var spot: Variant = settle(plan, (w as Vector3) - dir * 0.5, 0.35)
+		if spot == null or not clear_of.call(spot, 5.0) or _near_air(gen, mouths, (spot as Vector3) + Vector3(0, 1.0, 0)):
+			continue
+		if (spot as Vector3).y > gen.get_height((spot as Vector3).x, (spot as Vector3).z) - 4.0:
+			continue   # not out near the daylight
+		var far_enough := true
+		for r: Array in remains:
+			if (r[0] as Vector3).distance_to(spot) < 40.0:
+				far_enough = false
+		if not far_enough:
+			continue
+		remains.append([spot, atan2(dir.x, dir.z) + PI])
+		busy.append(spot)
+	plan.remains = remains
+	# Waterfalls: water pouring from a crack in a high ceiling into some of the pools and lakes.
+	var falls: Array = []
+	var waters: Array = []
+	for pl: Array in plan.get("pools", []):
+		waters.append([pl[0], float(pl[1]) * 0.35])
+	for lk: Array in plan.get("lakes", []):
+		waters.append([lk[0], float(lk[1]) * 0.45])
+	for wt: Array in waters:
+		if rng.randf() > 0.55:
+			continue
+		var c: Vector3 = wt[0]
+		var ang := rng.randf() * TAU
+		var at := c + Vector3(cos(ang), 0, sin(ang)) * float(wt[1]) * rng.randf()
+		var ce: Variant = ceiling_at(plan, at + Vector3(0, 0.5, 0))
+		if ce == null or (ce as Vector3).y - c.y < 3.0 or _near_air(gen, mouths, ce):
+			continue
+		falls.append([ce, c.y, rng.randf_range(0.35, 0.8)])
+	plan.falls = falls
+
+
+## Still water in a dip of the floor at `c` (about `reach` across), as the built cave holds it: [water level, outline
+## (Vector2s round the middle, out a little under the shore)]; [] if it can't hold any. Looking out along 24 lines
+## from the middle, the shore on each is the highest the floor rises to before a wall; the water stands a little
+## under the lowest of those (so where a tunnel runs out low, it's lower), and its outline reaches to where the floor
+## first rises over it on each line, then a little on in under the shore.
+static func _water_shape(plan: Dictionary, c: Vector3, reach: float, gen: WorldGen = null) -> Array:
+	var probe_y := c.y + 1.2
+	var bottom: Variant = floor_at(plan, Vector3(c.x, probe_y, c.z))
+	if bottom == null:
+		return []
+	var rims: Array = []
+	var level := 1e9
+	for k in 24:
+		var dir := Vector2(cos(TAU * k / 24.0), sin(TAU * k / 24.0))
+		var rim := -1e9
+		var t := 0.0
+		while t < reach + 2.0:
+			var at := Vector3(c.x + dir.x * t, probe_y, c.z + dir.y * t)
+			var f: Variant = floor_at(plan, at)
+			if f == null:
+				if void_distance(plan, at) > -0.3:
+					rim = 1e9   # a wall (or right by one): it holds the water in on this side
+				break
+			var fy: float = (f as Vector3).y
+			if gen and gen.get_height(at.x, at.z) < fy + 0.6:
+				fy = minf(fy, gen.get_height(at.x, at.z))   # (the open ground comes down to here: that's the floor)
+			rim = maxf(rim, fy)
+			t += 0.2
+		rims.append(rim)
+		level = minf(level, rim)
+	var water_y := level - 0.2
+	if water_y < (bottom as Vector3).y + 0.12 or water_y < Game.SEA_LEVEL + 2.5:
+		return []   # (nor down by the sea: the shore of a cave in the beach isn't to be trusted)
+	var outline := PackedVector2Array()
+	for k in 24:
+		var dir := Vector2(cos(TAU * k / 24.0), sin(TAU * k / 24.0))
+		var t := 0.0
+		while t < reach + 2.0:
+			var f: Variant = floor_at(plan, Vector3(c.x + dir.x * t, probe_y, c.z + dir.y * t))
+			if f == null or (f as Vector3).y > water_y + 0.03:
+				break
+			t += 0.1
+		outline.append(Vector2(c.x, c.z) + dir * (t + 0.25))
+	return [water_y, outline]
+
+
+## Each piece's bounding ball (centre, radius), for skipping far pieces in the distance lookups.
+static func _bound(plan: Dictionary) -> void:
+	var bounds := PackedVector4Array()
+	for sg: Array in plan.segs:
+		var c: Vector3 = ((sg[0] as Vector3) + (sg[1] as Vector3)) * 0.5
+		var rad: float = (sg[0] as Vector3).distance_to(sg[1]) * 0.5 + maxf(float(sg[2]), float(sg[3]))
+		bounds.append(Vector4(c.x, c.y, c.z, rad))
+	plan.bounds = bounds
+
+
+## Add pieces to a finished plan: into its list, its buckets and its bounds.
+static func _add_pieces(plan: Dictionary, pieces: Array) -> void:
+	for sg: Array in pieces:
+		var si: int = (plan.segs as Array).size()
+		plan.segs.append(sg)
+		var reach: float = maxf(float(sg[2]), float(sg[3])) + 1.0
+		var lo: Vector3 = Vector3(minf(sg[0].x, sg[1].x), 0, minf(sg[0].z, sg[1].z)) - Vector3(reach, 0, reach)
+		var hi: Vector3 = Vector3(maxf(sg[0].x, sg[1].x), 0, maxf(sg[0].z, sg[1].z)) + Vector3(reach, 0, reach)
+		for bz in range(floori(lo.z / BUCKET), floori(hi.z / BUCKET) + 1):
+			for bx in range(floori(lo.x / BUCKET), floori(hi.x / BUCKET) + 1):
+				var key := Vector2i(bx, bz)
+				if not plan.buckets.has(key):
+					plan.buckets[key] = []
+				plan.buckets[key].append(si)
+	_bound(plan)
 
 
 # --- What's in the caves -------------------------------------------------------------------------
@@ -746,6 +955,70 @@ static func _dress(plan: Dictionary, gen: WorldGen, walk: PackedFloat32Array) ->
 	hanging = walled.call(hanging)
 	shrooms = walled.call(shrooms)
 	plan.glow = walled.call(plan.glow)
+	# Pools: a real shallow basin in the floor with still water in it a little under the floor's level (not a disc laid
+	# on the floor). None where a camp, vault, lair or chest stands; what's on the floor in one sinks to its bottom.
+	var keep_clear: Array = []
+	for cp: Array in camps:
+		keep_clear.append(cp[0])
+	for v: Array in vaults:
+		keep_clear.append(v[0])
+	keep_clear.append_array(lairs)
+	keep_clear.append_array(plan.chests)
+	var basins: Array = []
+	var wet: Array = []
+	for pool: Array in pools:
+		var f: Vector3 = (pool[0] as Vector3) - Vector3(0, 0.07, 0)   # (planned 7 cm over its floor)
+		var rr: float = pool[1]
+		var clear := f.y < gen.get_height(f.x, f.z) - 1.5   # (not out by a mouth, on the open ground's level)
+		for q: Vector3 in keep_clear:
+			if Vector2(q.x - f.x, q.z - f.z).length() < rr + 2.0 and absf(q.y - f.y) < 3.0:
+				clear = false
+		if not clear:
+			continue
+		var dep := 0.45
+		var big := (rr * rr + dep * dep) / (2.0 * dep)
+		var cen := Vector3(f.x, f.y - dep + big, f.z)
+		basins.append([cen, cen + Vector3(0, 0.01, 0), big, big, 0.0, 0.0, NO_FLOOR, NO_FLOOR, f.y + 0.05, Rock.STONE, Rock.STONE])
+		var water_y := f.y - 0.1
+		var h := cen.y - water_y
+		wet.append([Vector3(f.x, water_y, f.z), sqrt(maxf(big * big - h * h, 0.0)) + 0.45, rr, f.y])
+		# Ore and stalagmites in it (kept, so their ids stay) sink to its bottom.
+		for lst: Array in [ores, stalagmites]:
+			for it: Array in lst:
+				var p: Vector3 = it[0]
+				var d := Vector2(p.x - f.x, p.z - f.z).length()
+				if d < rr and absf(p.y - f.y) < 1.0:
+					it[0] = Vector3(p.x, cen.y - sqrt(maxf(big * big - d * d, 0.0)), p.z)
+	var in_pool := func(list: Array) -> Array:
+		return list.filter(func(it: Variant) -> bool:
+			var at: Vector3 = it if it is Vector3 else (it as Array)[0]
+			for w: Array in wet:
+				var c: Vector3 = w[0]
+				if Vector2(at.x - c.x, at.z - c.z).length() < float(w[2]) + 0.3 and absf(at.y - float(w[3])) < 1.0:
+					return false
+			return true)
+	rubble = in_pool.call(rubble)
+	shrooms = in_pool.call(shrooms)
+	pillars = in_pool.call(pillars)
+	plan.glow = in_pool.call(plan.glow)
+	_add_pieces(plan, basins)
+	# Each pool's and lake's water: as high as its lowest shore allows, its outline following the shore round.
+	var kept_pools: Array = []
+	for w: Array in wet:
+		var shape: Array = _water_shape(plan, w[0], float(w[2]) + 0.6, gen)
+		if shape.is_empty():
+			continue   # nowhere the floor holds water in (a tunnel runs out of it low): a dry dip
+		kept_pools.append([Vector3((w[0] as Vector3).x, shape[0], (w[0] as Vector3).z), w[1], w[2], w[3], shape[1]])
+	pools = kept_pools   # [water centre, (old) radius, rim radius, floor y, outline]
+	var wet_lakes: Array = []
+	for lk: Array in plan.lakes:
+		var shape: Array = _water_shape(plan, lk[0], float(lk[1]) + 0.6, gen)
+		if shape.is_empty():
+			continue   # its floor round about lies lower than its bed: it can't hold water (a dry basin)
+		lk[0] = Vector3((lk[0] as Vector3).x, shape[0], (lk[0] as Vector3).z)
+		lk.append(shape[1])
+		wet_lakes.append(lk)
+	plan.lakes = wet_lakes
 	plan.ores = ores
 	plan.stalagmites = stalagmites
 	plan.stalactites = stalactites
