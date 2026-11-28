@@ -1,8 +1,9 @@
 class_name CaveFeatures
 extends Node3D
 ## The things inside caves that aren't ground: supply chests, glowing fungus, dripstone (hanging stalactites,
-## pillars), rubble, still pools, glowing moss and glow-worms, old miners' camps, the glow of crystal deposits and
-## water dripping from the ceilings, placed where the cave plan put them. The rock itself comes from VoxelTerrain,
+## pillars), rubble, still pools, glowing moss and glow-worms, old miners' camps, old mine workings (timbered and
+## railed), the remains of lost explorers, cave beasts' lairs, waterfalls from the ceilings, the glow of crystal
+## deposits and water dripping from the ceilings, placed where the cave plan put them. The rock itself comes from VoxelTerrain,
 ## so these simply stand in the real caves. Built once per world; the many small pieces are merged into a few meshes
 ## per area (with how much sky each piece sees baked into its colour's alpha, see painted.gdshader).
 ## (Ore, crystals and stalagmites are chunk resources: see ChunkGenerator._place_cave_resources.)
@@ -20,7 +21,6 @@ func build(plan: Dictionary) -> void:
 		return
 	var rng := RandomNumberGenerator.new()
 	rng.seed = hash([Game.world_seed, "features"])
-	_build_chests(plan.chests)
 	_build_mouths(plan, rng)
 	_build_glowcaps(plan.glow, rng)
 	if plan.has("stalactites"):
@@ -28,33 +28,50 @@ func build(plan: Dictionary) -> void:
 		var bats := CaveBats.new()
 		add_child(bats)
 		bats.setup(plan.roosts)
+	else:
+		_build_chests(plan)
+		_commit_areas()
 
 
-func _build_chests(chests: Array) -> void:
-	var wood := Color(0.36, 0.25, 0.17)
-	for k in chests.size():
-		var c: Vector3 = chests[k]
+## The supply chests: the same chest as the one you can build, set down facing the most open way (a camp's faces
+## its camp), merged into the area's mesh.
+func _build_chests(plan: Dictionary) -> void:
+	for k in plan.chests.size():
+		var c: Vector3 = plan.chests[k]
+		var face := _open_way(plan, c, k)
+		for cp: Array in plan.get("camps", []):
+			var to: Vector3 = (cp[0] as Vector3) - c
+			to.y = 0.0
+			if to.length() < 3.0 and to.length() > 0.1:
+				face = to.normalized()
+		var xf := Transform3D(Basis(Vector3.UP, atan2(face.x, face.z)), c - Vector3(0, 0.04, 0))
+		_place("chest", xf)
 		var body := StaticBody3D.new()
 		body.collision_layer = TerrainChunk.LAYER_INTERACT | TerrainChunk.LAYER_SOLID
 		body.collision_mask = 0
-		body.position = c
+		body.transform = xf
 		body.set_meta("loot_key", "cave_chest_%d" % k)
 		var cs := CollisionShape3D.new()
 		var box := BoxShape3D.new()
-		box.size = Vector3(1.1, 0.7, 0.7)
+		box.size = Vector3(0.96, 0.62, 0.62)
 		cs.shape = box
-		cs.position.y = 0.35
+		cs.position.y = 0.31
 		body.add_child(cs)
-		var kit := MeshKit.new(11 + k)
-		kit.add_primitive(_cube(Vector3(1.1, 0.5, 0.7)), Transform3D(Basis(), Vector3(0, 0.25, 0)), wood, 0.0, 0.04)
-		kit.add_primitive(_cube(Vector3(1.14, 0.2, 0.74)), Transform3D(Basis(), Vector3(0, 0.6, 0)), wood.lightened(0.08), 0.0, 0.04)
-		kit.add_primitive(_cube(Vector3(0.12, 0.2, 0.06)), Transform3D(Basis(), Vector3(0, 0.45, 0.37)), Color(0.8, 0.66, 0.3), 0.0, 0.0)
-		var mi := MeshInstance3D.new()
-		mi.mesh = kit.commit(ArtStyle.painted({"brush_strength": 0.2, "rim_amount": 0.3}))
-		mi.visibility_range_end = SEEN_WITHIN
-		body.add_child(mi)
 		add_child(body)
-		CaveShade.apply(body, CaveShade.at(c))
+
+
+## Which way (level) from `at` has the most room, trying eight ways starting from `turn`'s.
+static func _open_way(plan: Dictionary, at: Vector3, turn: int) -> Vector3:
+	var best := Vector3.FORWARD
+	var most := -1.0
+	for i in 8:
+		var a := TAU * float(i + turn) / 8.0
+		var d := Vector3(cos(a), 0, sin(a))
+		var room := Caves.side_room(plan, at + Vector3(0, 0.4, 0), d, 4.0)
+		if room > most + 0.05:
+			most = room
+			best = d
+	return best
 
 
 func _build_glowcaps(glow: Array, rng: RandomNumberGenerator) -> void:
@@ -281,6 +298,7 @@ func _area(p: Vector3) -> Dictionary:
 	var key := Vector2i(floori(p.x / AREA), floori(p.z / AREA))
 	if not _areas.has(key):
 		_areas[key] = {"rock": MeshKit.new(hash(key)), "glow": MeshKit.new(hash(key) + 1), "water": MeshKit.new(hash(key) + 2),
+			"props": MeshKit.new(0), "props_glow": MeshKit.new(0),
 			"centre": Vector3((key.x + 0.5) * AREA, p.y, (key.y + 0.5) * AREA), "n": {"rock": 0, "glow": 0, "water": 0}}
 	return _areas[key]
 
@@ -550,7 +568,12 @@ func _build_dressing(plan: Dictionary, rng: RandomNumberGenerator) -> void:
 			_glow_light(top - Vector3(0, 0.8, 0), col, 0.45, 5.0)
 	# Old miners' camps.
 	for camp: Array in plan.camps:
-		_build_camp(camp[0], float(camp[1]), rng)
+		_build_camp(plan, camp[0], float(camp[1]), rng)
+	_build_chests(plan)
+	_build_mines(plan)
+	_build_remains(plan)
+	_build_lairs(plan)
+	_build_falls(plan)
 	# Crystal deposits glow (their light goes when they're mined).
 	for i in plan.ores.size():
 		var o: Array = plan.ores[i]
@@ -623,11 +646,20 @@ func _commit_areas() -> void:
 	for key: Vector2i in _areas:
 		var a: Dictionary = _areas[key]
 		for part: String in ["rock", "glow", "water"]:
-			if int(a.n[part]) == 0 or (a[part] as MeshKit).verts.is_empty():
+			if int(a.n[part]) == 0:
+				continue
+			var centre: Vector3 = a.centre
+			# Moved to the area's own frame before it's committed: the nudges that keep the parts' faces apart (see
+			# MeshKit.commit) are far finer than a float can tell apart a couple of kilometres from the origin.
+			var kit: MeshKit = a[part]
+			for i in kit.verts.size():
+				kit.verts[i] -= centre
+			if part != "water":   # the models set down here, already in the area's frame
+				kit.append_kit(a["props" if part == "rock" else "props_glow"], Transform3D.IDENTITY)
+			if kit.verts.is_empty():
 				continue
 			var mi := MeshInstance3D.new()
-			var centre: Vector3 = a.centre
-			mi.mesh = _recentred((a[part] as MeshKit).commit(rock_mat if part == "rock" else (_glow_mat if part == "glow" else _water_mat)), centre)
+			mi.mesh = kit.commit(rock_mat if part == "rock" else (_glow_mat if part == "glow" else _water_mat))
 			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF if part != "rock" else GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 			mi.position = centre
 			# Seen only from inside the caves near it (the area's middle plus its reach).
@@ -636,8 +668,6 @@ func _commit_areas() -> void:
 	_areas.clear()
 
 
-## An abandoned camp: a burnt-out fire in a ring of stones, crates, a mine cart, a bedroll, bones, a pick leaning on
-## a crate, and a lantern still burning low. (Its supply crate is one of the plan's chests.)
 ## The same mesh with its vertices moved so `centre` is its origin (so it can stand at the centre and be faded by
 ## distance from there).
 static func _recentred(mesh: ArrayMesh, centre: Vector3) -> ArrayMesh:
@@ -653,79 +683,129 @@ static func _recentred(mesh: ArrayMesh, centre: Vector3) -> ArrayMesh:
 	return out
 
 
-func _build_camp(at: Vector3, facing: float, rng: RandomNumberGenerator) -> void:
+## An abandoned miners' camp, in its own frame (x across, z back; see Caves.CAMP_SPOTS): a dead fire in a ring of
+## stones with a pot hanging from a tripod over it and a log to sit on, a canvas tent over a bedroll, crates (one
+## stacked on another), sacks and a barrel, a mine cart full of ore, bones, a pick leaning on the crates, and a
+## lantern on a post still burning low. The things that need room only go where the cave has it.
+func _build_camp(plan: Dictionary, at: Vector3, facing: float, rng: RandomNumberGenerator) -> void:
 	var root := Node3D.new()
 	root.position = at
 	root.rotation.y = facing
 	add_child(root)
+	var cx := Transform3D(Basis(Vector3.UP, facing), at)
+	var sky := Caves.sky_seen(plan, at + Vector3(0, 0.6, 0))
 	var k := MeshKit.new(hash(at))
-	var lit := func(c: Color) -> Color: return _lit(c, at + Vector3(0, 0.5, 0))
-	var wood: Color = lit.call(Color(0.42, 0.3, 0.2))
-	var dark: Color = lit.call(Color(0.24, 0.17, 0.12))
-	var stone: Color = lit.call(Game.palette.rock.darkened(0.1))
+	# The floor under a spot of the camp (in the camp's frame), and whether there's room round it up to a height.
+	var ground := func(x: float, z: float) -> Vector3:
+		var w: Vector3 = cx * Vector3(x, 0, z)
+		var f: Variant = Caves.floor_at(plan, Vector3(w.x, at.y + 0.7, w.z))
+		return Vector3(x, ((f as Vector3).y - 0.05 - at.y) if f != null else 0.0, z)
+	var fits := func(x: float, z: float, r: float, h: float) -> bool:
+		var w: Vector3 = cx * Vector3(x, 0, z)
+		for y: float in [0.35, h]:
+			if Caves.void_distance(plan, Vector3(w.x, at.y + y, w.z)) > -r:
+				return false
+		return true
+	var put := func(kind: String, p: Vector3, yaw: float, solid: Vector3) -> void:
+		var xf := cx * Transform3D(Basis(Vector3.UP, yaw), p)
+		_place(kind, xf)
+		if solid != Vector3.ZERO:
+			_box_solid(Transform3D(xf.basis, xf * Vector3(0, solid.y * 0.5, 0)), solid)
+	var wood := Color(0.42, 0.3, 0.2)
+	var dark := Color(0.24, 0.17, 0.12)
+	var stone := Game.palette.rock.darkened(0.1)
+	var iron := Color(0.3, 0.29, 0.3)
+	var canvas := Color(0.6, 0.55, 0.43)
 	# The dead fire: stones round a bed of ash and two charred logs.
+	var fire: Vector3 = ground.call(0.0, 0.0)
 	for i in 9:
 		var ang := TAU * i / 9.0
-		k.add_primitive(MeshKit.sphere(0.13, 6, 4), Transform3D(Basis().scaled(Vector3(1.2, 0.7, 1.0)), Vector3(cos(ang) * 0.45, 0.04, sin(ang) * 0.45)), stone, 0.2, 0.04)
-	k.add_primitive(MeshKit.cylinder(0.38, 0.4, 0.04, 12), Transform3D(Basis(), Vector3(0, 0.02, 0)), lit.call(Color(0.32, 0.31, 0.3)), 0.0, 0.06)
+		var sp: Vector3 = ground.call(cos(ang) * 0.45, sin(ang) * 0.45)
+		k.add_primitive(MeshKit.sphere(0.13, 6, 4), Transform3D(Basis(Vector3.UP, ang).scaled(Vector3(1.2, 0.7, 1.0)), sp + Vector3(0, 0.04, 0)), stone.lightened(rng.randf_range(-0.05, 0.08)), 0.2, 0.04)
+	k.add_primitive(MeshKit.cylinder(0.38, 0.4, 0.04, 12), Transform3D(Basis(), fire + Vector3(0, 0.02, 0)), Color(0.32, 0.31, 0.3), 0.0, 0.06)
 	for s in [-1.0, 1.0]:
-		k.loft([Vector3(-0.3, 0.08, s * 0.08), Vector3(0.3, 0.1, -s * 0.05)], [0.06, 0.05], 6, lit.call(Color(0.1, 0.09, 0.08)))
-	# Crates, stacked.
-	for c: Array in [[Vector3(1.4, 0.3, -0.9), 0.6], [Vector3(1.9, 0.3, -0.5), 0.6], [Vector3(1.6, 0.9, -0.7), 0.5]]:
-		var p: Vector3 = c[0]
-		var sz: float = c[1]
-		k.add_primitive(_cube(Vector3(sz, sz, sz)), Transform3D(Basis(Vector3.UP, rng.randf_range(-0.2, 0.2)), p), wood.lightened(rng.randf_range(-0.05, 0.05)), 0.0, 0.05)
-		for e in [-1.0, 1.0]:
-			k.add_primitive(_cube(Vector3(sz + 0.02, 0.06, sz + 0.02)), Transform3D(Basis(), p + Vector3(0, e * sz * 0.4, 0)), dark, 0.0, 0.03)
-		_solid(root, p, Vector3(sz, sz, sz))
-	# A mine cart, tipped a little, on its wheels.
-	var cart := Vector3(-1.6, 0.0, 0.6)
-	var iron: Color = lit.call(Color(0.3, 0.29, 0.3))
-	var tub := Transform3D(Basis(Vector3.UP, 0.5).rotated(Vector3.FORWARD, 0.06), cart + Vector3(0, 0.55, 0))
-	k.add_primitive(MeshKit.cylinder(0.55, 0.42, 0.55, 4), tub * Transform3D(Basis(Vector3.UP, PI * 0.25).scaled(Vector3(1.3, 1.0, 0.85)), Vector3.ZERO), wood, 0.0, 0.06)
-	k.add_primitive(_cube(Vector3(1.0, 0.06, 0.62)), tub * Transform3D(Basis(), Vector3(0, 0.28, 0)), iron, 0.0, 0.03)
-	for wx in [-0.32, 0.32]:
-		for wz in [-0.3, 0.3]:
-			k.add_primitive(MeshKit.cylinder(0.15, 0.15, 0.06, 10), tub * Transform3D(Basis(Vector3.RIGHT, PI * 0.5), Vector3(wx, -0.38, wz)), iron, 0.0, 0.02)
-	_solid(root, cart + Vector3(0, 0.45, 0), Vector3(1.1, 0.9, 0.8))
-	# A bedroll and a scatter of bones.
-	k.add_primitive(MeshKit.cylinder(0.16, 0.16, 1.2, 10), Transform3D(Basis(Vector3.FORWARD, PI * 0.5), Vector3(0.2, 0.13, 1.3)), lit.call(Color(0.42, 0.22, 0.2)), 0.05, 0.05)
-	var bone: Color = lit.call(Color(0.82, 0.78, 0.68))
-	k.add_primitive(MeshKit.sphere(0.12, 8, 6), Transform3D(Basis().scaled(Vector3(1.0, 0.85, 1.15)), Vector3(-0.8, 0.1, 1.5)), bone, 0.0, 0.03)
+		k.loft([fire + Vector3(-0.3, 0.08, s * 0.08), fire + Vector3(0.3, 0.1, -s * 0.05)], [0.06, 0.05], 6, Color(0.1, 0.09, 0.08))
+	# A tripod of poles over it, a blackened pot hanging from a chain.
+	var apex := fire + Vector3(0, 1.08, 0)
+	for i in 3:
+		var ang := TAU * i / 3.0 + 0.4
+		var foot: Vector3 = ground.call(cos(ang) * 0.62, sin(ang) * 0.62)
+		k.loft([foot - Vector3(0, 0.03, 0), apex + Vector3(cos(ang), 0.6, sin(ang)) * 0.1], [0.028, 0.022], 5, wood.darkened(0.1))
+	k.loft([apex, apex - Vector3(0, 0.42, 0)], [0.008, 0.008], 4, iron)
+	var pot := apex - Vector3(0, 0.66, 0)
+	k.loft([pot - Vector3(0, 0.12, 0), pot - Vector3(0, 0.04, 0), pot + Vector3(0, 0.1, 0)], [0.1, 0.16, 0.14], 10, Color(0.15, 0.14, 0.14), Callable(), Callable(), true, false)
+	k.loft([pot + Vector3(-0.14, 0.1, 0), pot + Vector3(0, 0.24, 0), pot + Vector3(0.14, 0.1, 0)], [0.007, 0.007, 0.007], 4, iron)
+	# A log to sit on, if there's room for it.
+	if fits.call(0.0, -1.0, 0.3, 0.6):
+		var lg: Vector3 = ground.call(0.0, -1.0)
+		k.loft([lg + Vector3(-0.55, 0.13, 0.02), lg + Vector3(0.0, 0.15, -0.02), lg + Vector3(0.55, 0.13, 0.03)], [0.14, 0.15, 0.13], 8, wood.darkened(0.05),
+			func(_t: float, a: float) -> Color: return wood.darkened(0.05) if fposmod(a * 3.0, 1.0) < 0.5 else wood.darkened(0.15))
+	# Crates, one stacked on the other, sacks by them.
+	var c0: Vector3 = ground.call(1.45, -0.85)
+	put.call("crate", c0, 0.15, Vector3(0.72, 0.62, 0.72))
+	put.call("crate", c0 + Vector3(0, 0.625, 0), 0.6, Vector3(0.72, 0.62, 0.72))
+	if fits.call(2.05, -0.3, 0.38, 0.7):
+		put.call("crate", ground.call(2.05, -0.3), -0.25, Vector3(0.72, 0.62, 0.72))
+	for sk: Vector3 in [Vector3(0.85, 0, -1.15), Vector3(1.0, 0, -1.55)]:
+		if fits.call(sk.x, sk.z, 0.25, 0.5):
+			var sp: Vector3 = ground.call(sk.x, sk.z)
+			var sb := Basis(Vector3.UP, rng.randf() * TAU)
+			k.add_primitive(MeshKit.sphere(0.22, 9, 6), Transform3D(sb.scaled(Vector3(1.0, 1.2, 0.85)), sp + Vector3(0, 0.22, 0)), canvas.darkened(rng.randf_range(0.0, 0.15)), 0.12, 0.08)
+			k.loft([sp + Vector3(0, 0.44, 0), sp + Vector3(0, 0.54, 0)], [0.07, 0.04], 6, canvas.darkened(0.2))
+	if fits.call(2.1, -1.25, 0.35, 1.0):
+		put.call("barrel", ground.call(2.1, -1.25), 0.0, Vector3(0.6, 0.9, 0.6))
+	# The cart, full of ore.
+	put.call("ore_cart", ground.call(-1.6, 0.6), 0.5, Vector3(0.85, 0.9, 1.15))
+	# A tent of canvas over a bedroll, pegged out with ropes (or just the bedroll, if it's too low for a tent).
+	var bed: Vector3 = ground.call(0.05, 1.3)
+	k.add_primitive(StructureModels._box(Vector3(1.25, 0.05, 0.58)), Transform3D(Basis(), bed + Vector3(0, 0.025, 0)), Color(0.42, 0.22, 0.2), 0.02, 0.06)
+	k.add_primitive(MeshKit.cylinder(0.1, 0.1, 0.52, 9), Transform3D(Basis(Vector3.RIGHT, PI * 0.5), bed + Vector3(-0.5, 0.11, 0)), Color(0.5, 0.42, 0.33), 0.03, 0.05)
+	var tent := true
+	for x: float in [-0.6, 0.05, 0.7]:
+		if not fits.call(x, 1.3, 0.2, 1.05):
+			tent = false
+	if tent:
+		var ridge := bed.y + 0.98
+		for x: float in [-0.62, 0.72]:
+			var pf: Vector3 = ground.call(x, 1.3)
+			k.loft([pf - Vector3(0, 0.04, 0), Vector3(x, ridge + 0.06, 1.3)], [0.03, 0.026], 5, wood)
+		k.loft([Vector3(-0.68, ridge + 0.03, 1.3), Vector3(0.78, ridge + 0.03, 1.3)], [0.028, 0.028], 5, wood)
+		for s: float in [-1.0, 1.0]:
+			var foot_z := 1.3 + s * 0.64
+			var slope := Vector2(ridge - bed.y, 0.64).length()
+			var mid := Vector3(0.05, (ridge + bed.y) * 0.5 + 0.02, 1.3 + s * 0.32)
+			var tilt := Basis(Vector3.RIGHT, atan2(ridge - bed.y, s * 0.64))
+			k.add_primitive(StructureModels._box(Vector3(1.42, 0.02, slope + 0.04)), Transform3D(tilt, mid + tilt * Vector3(0, 0.03, 0)), canvas.darkened(0.04 if s > 0 else 0.1), 0.02, 0.08)
+			# A patch sewn on one side, and the guy ropes to their pegs.
+			if s > 0:
+				k.add_primitive(StructureModels._box(Vector3(0.3, 0.02, 0.26)), Transform3D(tilt, mid + tilt * Vector3(0.3, 0.05, 0.05)), Color(0.5, 0.38, 0.3), 0.0, 0.04)
+			for x: float in [-0.62, 0.72]:
+				var peg: Vector3 = ground.call(x + signf(x) * 0.35, foot_z + s * 0.3)
+				k.loft([Vector3(x, ridge, 1.3), peg + Vector3(0, 0.08, 0)], [0.006, 0.006], 3, Color(0.7, 0.64, 0.5))
+				k.loft([peg - Vector3(0, 0.02, 0), peg + Vector3(0, 0.1, 0)], [0.015, 0.012], 4, wood)
+	# Bones of someone who stayed: a skull and a scatter by the tent's mouth.
+	var bone := Color(0.82, 0.78, 0.68)
+	var bp: Vector3 = ground.call(-0.85, 1.5)
+	k.add_primitive(MeshKit.sphere(0.11, 8, 6), Transform3D(Basis(Vector3.UP, 0.7).scaled(Vector3(0.9, 0.85, 1.1)), bp + Vector3(0, 0.09, 0)), bone, 0.0, 0.03)
 	for i in 4:
-		var a0 := Vector3(-0.5 + i * 0.12, 0.03, 1.2 + rng.randf_range(-0.1, 0.1))
-		k.loft([a0, a0 + Vector3(rng.randf_range(-0.3, 0.3), 0.0, 0.35)], [0.025, 0.02], 5, bone)
+		var a0: Vector3 = bp + Vector3(0.3 + i * 0.1, 0.03, -0.25 + rng.randf_range(-0.1, 0.1))
+		k.loft([a0, a0 + Vector3(rng.randf_range(-0.3, 0.3), 0.0, 0.32)], [0.024, 0.02], 5, bone)
 	# A pick leaning on the crates.
-	var handle_a := Vector3(1.05, 0.02, -0.4)
-	var handle_b := Vector3(1.15, 0.85, -0.65)
+	var handle_a: Vector3 = ground.call(1.02, -0.4) + Vector3(0, 0.02, 0)
+	var handle_b := c0 + Vector3(-0.3, 0.85, 0.2)
 	k.loft([handle_a, handle_b], [0.025, 0.022], 6, wood.lightened(0.1))
 	k.loft([handle_b + Vector3(-0.25, 0.02, 0.05), handle_b + Vector3(0, 0.06, 0), handle_b + Vector3(0.25, 0.0, -0.05)], [0.02, 0.04, 0.015], 6, iron)
-	# The lantern, on the top crate, still glowing.
-	var lp := Vector3(1.6, 1.22, -0.7)
-	k.add_primitive(MeshKit.cylinder(0.07, 0.09, 0.2, 6), Transform3D(Basis(), lp), iron, 0.0, 0.0)
-	var gk := MeshKit.new(5)
-	gk.add_primitive(MeshKit.sphere(0.06, 8, 5), Transform3D(Basis(), lp + Vector3(0, 0.02, 0)), Color(1.0, 0.7, 0.35), 0.0, 0.0)
-	var mi := MeshInstance3D.new()
-	mi.mesh = k.commit(ArtStyle.painted({"brush_strength": 0.2, "rim_amount": 0.25}))
-	mi.visibility_range_end = SEEN_WITHIN
-	root.add_child(mi)
-	var gm := MeshInstance3D.new()
-	if not _glow_mat:
-		_glow_mat = ShaderMaterial.new()
-		_glow_mat.shader = preload("res://shaders/glow_vertex.gdshader")
-	gm.mesh = gk.commit(_glow_mat)
-	gm.visibility_range_end = SEEN_WITHIN
-	root.add_child(gm)
-	var l := OmniLight3D.new()
-	l.light_color = Color(1.0, 0.66, 0.32)
-	l.omni_range = 7.0
-	l.omni_attenuation = 1.4
-	l.position = lp + Vector3(0, 0.1, 0)
-	l.distance_fade_enabled = true
-	l.distance_fade_begin = SEEN_WITHIN - 10.0
-	l.distance_fade_length = 10.0
-	root.add_child(l)
-	_lanterns.append(l)
+	# The lantern: on a post where there's headroom, else on the stacked crates.
+	var lamp: Vector3
+	if fits.call(-0.9, -0.95, 0.25, 2.2):
+		var lp: Vector3 = ground.call(-0.9, -0.95)
+		put.call("lantern_post", lp, PI * 0.25, Vector3(0.14, 2.0, 0.14))
+		lamp = lp + Basis(Vector3.UP, PI * 0.25) * Vector3(0, 1.78, 0.34)
+	else:
+		lamp = c0 + Vector3(0, 1.25 + 0.125, 0)
+		put.call("lantern", c0 + Vector3(0, 1.25, 0), 0.3, Vector3.ZERO)
+	_merge(at, k, cx, sky)
+	_lantern_light(root, lamp, Color(1.0, 0.66, 0.32), 7.0)
 
 
 func _solid(parent: Node3D, at: Vector3, size: Vector3) -> void:
@@ -754,3 +834,538 @@ func _wake_nearby() -> void:
 			(d[0] as CPUParticles3D).emitting = on
 	for c: Array in _crystals:
 		(c[0] as OmniLight3D).visible = not Game.is_removed(String(c[1]))
+	for f: Array in _falls:
+		var on: bool = Game.in_cave and eye.distance_squared_to(f[0]) < 40.0 * 40.0
+		var spray := f[1] as CPUParticles3D
+		if spray.emitting != on:
+			spray.emitting = on
+			(f[2] as CPUParticles3D).emitting = on
+		var rush := f[3] as AudioStreamPlayer3D
+		if on and rush.stream and not rush.playing:
+			rush.play(randf() * 5.0)
+		elif not on and rush.playing:
+			rush.stop()
+
+
+# --- Models set down many times: built once, merged into each area's mesh ---------------------------------------
+
+var _prefabs := {}   ## kind -> [MeshKit, MeshKit of its glowing parts]
+var _body: StaticBody3D   ## one body holding the solid boxes of everything here that you can't walk through
+var _falls: Array = []    ## [middle of the fall, spray, falling streaks, rush]
+var _lit_lanterns := 0
+const MAX_LANTERNS := 18
+
+
+func _prefab(kind: String) -> Array:
+	if not _prefabs.has(kind):
+		var k := MeshKit.new(hash(kind))
+		var g := MeshKit.new(hash(kind) + 1)
+		var r := RandomNumberGenerator.new()
+		r.seed = hash([kind, "prefab"])
+		match kind:
+			"cart": _cart_model(k, r, false)
+			"ore_cart": _cart_model(k, r, true)
+			"lantern": DecorModels._lantern(k, g, Vector3(0, 0.125, 0), 1.0)
+			_: DecorModels.build(kind, k, g, r)
+		_prefabs[kind] = [k, g]
+	return _prefabs[kind]
+
+
+## A prefab set down at `xf`, darkened by the sky its spot sees (see painted.gdshader).
+func _place(kind: String, xf: Transform3D) -> void:
+	var pf := _prefab(kind)
+	_merge(xf.origin, pf[0], xf, Caves.sky_seen(Game.world_gen.caves, xf.origin + Vector3(0, 0.5, 0)))
+	if not (pf[1] as MeshKit).is_empty():
+		_merge(xf.origin, pf[1], xf, 1.0, true)
+
+
+## A model merged into the area's mesh at `xf` (darkened by `sky`): kept in the area's own frame from the start, so the
+## nudges keeping its parts' faces apart survive (a float far from the origin can't tell them apart). `in_world`: its
+## points are already where they go in the world (they're moved into the area's frame here, before it's nudged).
+func _merge(at: Vector3, src: MeshKit, xf: Transform3D, sky: float, glow := false, in_world := false) -> void:
+	var a := _area(at)
+	var c: Vector3 = a.centre
+	if in_world:
+		for i in src.verts.size():
+			src.verts[i] -= c
+		xf = Transform3D.IDENTITY
+	else:
+		xf = Transform3D(xf.basis, xf.origin - c)
+	(a["props_glow" if glow else "props"] as MeshKit).append_kit(src, xf, sky)
+	a.n["glow" if glow else "rock"] += 1
+
+
+## A solid box (centred on xf's origin) you can't walk through.
+func _box_solid(xf: Transform3D, size: Vector3) -> void:
+	if _body == null:
+		_body = StaticBody3D.new()
+		_body.collision_layer = TerrainChunk.LAYER_SOLID
+		_body.collision_mask = 0
+		add_child(_body)
+	var cs := CollisionShape3D.new()
+	var box := BoxShape3D.new()
+	box.size = size
+	cs.shape = box
+	cs.transform = xf
+	_body.add_child(cs)
+
+
+## A squared timber (or an iron rail) from a to b, w wide and h deep; `across` points the way its depth faces.
+static func _beam(k: MeshKit, a: Vector3, b: Vector3, w: float, h: float, col: Color, across: Vector3) -> Transform3D:
+	var y := (b - a).normalized()
+	var z := (across - y * across.dot(y)).normalized()
+	var xf := Transform3D(Basis(y.cross(z), y, z), (a + b) * 0.5)
+	StructureModels._board(k, Vector3(w, a.distance_to(b), h), xf, col, 0.004)
+	return xf
+
+
+## A lantern's flickering glow (only drawn near: see distance_fade).
+func _lantern_light(parent: Node3D, at: Vector3, col: Color, reach: float) -> void:
+	var l := OmniLight3D.new()
+	l.light_color = col
+	l.omni_range = reach
+	l.omni_attenuation = 1.4
+	l.position = at + Vector3(0, 0.05, 0)
+	l.distance_fade_enabled = true
+	l.distance_fade_begin = SEEN_WITHIN - 10.0
+	l.distance_fade_length = 10.0
+	parent.add_child(l)
+	_lanterns.append(l)
+
+
+## A mine cart along +z: a tub of planks bound in iron on a frame, four wheels on two axles (their gauge the rails'),
+## a bar at the back to push it by. Full of ore, or empty.
+static func _cart_model(k: MeshKit, rng: RandomNumberGenerator, full: bool) -> void:
+	var wood := Color(0.4, 0.29, 0.19)
+	var iron := Color(0.28, 0.27, 0.28)
+	var rust := Color(0.42, 0.27, 0.18)
+	# Wheels, axles, and the frame they carry.
+	for z in [-0.32, 0.32]:
+		k.loft([Vector3(-0.42, 0.13, z), Vector3(0.42, 0.13, z)], [0.025, 0.025], 6, iron)
+		for x in [-0.38, 0.38]:
+			k.add_primitive(MeshKit.cylinder(0.13, 0.13, 0.05, 12), Transform3D(Basis(Vector3.FORWARD, PI * 0.5), Vector3(x, 0.13, z)), iron, 0.0, 0.03)
+			k.add_primitive(MeshKit.cylinder(0.145, 0.145, 0.02, 12), Transform3D(Basis(Vector3.FORWARD, PI * 0.5), Vector3(x + signf(x) * -0.03, 0.13, z)), rust, 0.0, 0.03)   # the flange
+	for x in [-0.22, 0.22]:
+		k.add_primitive(StructureModels._box(Vector3(0.08, 0.08, 1.0)), Transform3D(Basis(), Vector3(x, 0.25, 0)), wood.darkened(0.2), 0.0, 0.04)
+	# The tub: wider at the top, its planks shaded by turns, iron at the rim and the corners.
+	var tub := Transform3D(Basis(Vector3.UP, PI * 0.25).scaled(Vector3(1.0, 1.0, 1.0)), Vector3(0, 0.56, 0))
+	var stretch := Basis.from_scale(Vector3(0.95, 1.0, 1.4))
+	k.add_primitive(MeshKit.cylinder(0.56, 0.44, 0.5, 4), Transform3D(stretch, Vector3.ZERO) * tub, wood, 0.0, 0.06,
+		null, func(p: Vector3) -> Color: return wood.lightened(0.05) if int(floor(p.y * 9.0)) % 2 == 0 else wood.darkened(0.06))
+	k.add_primitive(MeshKit.cylinder(0.575, 0.575, 0.05, 4, false), Transform3D(stretch, Vector3.ZERO) * Transform3D(tub.basis, Vector3(0, 0.79, 0)), iron, 0.0, 0.03)
+	for sx in [-1.0, 1.0]:
+		for sz in [-1.0, 1.0]:
+			k.loft([Vector3(sx * 0.3, 0.32, sz * 0.43), Vector3(sx * 0.385, 0.8, sz * 0.555)], [0.018, 0.018], 4, iron)
+	k.loft([Vector3(-0.3, 0.7, -0.6), Vector3(-0.3, 0.85, -0.78), Vector3(0.3, 0.85, -0.78), Vector3(0.3, 0.7, -0.6)], [0.02, 0.02, 0.02, 0.02], 5, iron)
+	if full:
+		for i in 9:
+			var p := Vector3(rng.randf_range(-0.22, 0.22), 0.7 + rng.randf_range(0.0, 0.12), rng.randf_range(-0.36, 0.36))
+			var col := Game.palette.rock.darkened(rng.randf_range(0.0, 0.25)) if rng.randf() < 0.7 else Color(0.62, 0.4, 0.25).lerp(Color(0.5, 0.48, 0.5), rng.randf())
+			k.add_primitive(MeshKit.sphere(rng.randf_range(0.1, 0.16), 6, 4), Transform3D(Basis(Vector3(rng.randf(), rng.randf(), rng.randf()).normalized(), rng.randf() * TAU), p), col, 0.3, 0.06)
+
+
+# --- Old mine workings ------------------------------------------------------------------------------------------
+
+## Each stretch the plan shored up: timber sets (a post at each side, a cap beam over) every couple of metres with
+## boards laid over from one cap to the next, rails on sleepers along the floor, lanterns hung on the posts (some
+## still burning), and now and then a cart left on the rails, a crate or barrel by the wall, a shovel.
+func _build_mines(plan: Dictionary) -> void:
+	var mines: Array = plan.get("mines", [])
+	for mi in mines.size():
+		var m: Array = mines[mi]
+		var fa: Vector3 = m[0]
+		var fb: Vector3 = m[m.size() - 1]
+		var rng := RandomNumberGenerator.new()
+		rng.seed = hash([fa, "mine"])
+		# Distances along the run, to find a point (and the way it runs there) any distance along it.
+		var dist: Array = [0.0]
+		for i in range(1, m.size()):
+			var d := (m[i] as Vector3) - (m[i - 1] as Vector3)
+			d.y = 0.0
+			dist.append(float(dist[i - 1]) + d.length())
+		var length: float = dist[dist.size() - 1]
+		if length < 3.0:
+			continue
+		var point := func(x: float) -> Vector3:
+			x = clampf(x, 0.0, length)
+			var i := 1
+			while i < m.size() - 1 and float(dist[i]) < x:
+				i += 1
+			var span := maxf(float(dist[i]) - float(dist[i - 1]), 0.001)
+			return (m[i - 1] as Vector3).lerp(m[i], clampf((x - float(dist[i - 1])) / span, 0.0, 1.0))
+		var at := func(t: float) -> Array:   # [floor point, the way along (level, smoothed round the bends)]
+			var x := t * length
+			var w: Vector3 = point.call(x + 1.2) - point.call(x - 1.2)
+			w.y = 0.0
+			return [point.call(x), w.normalized()]
+		var mid: Vector3 = at.call(0.5)[0]
+		var k := MeshKit.new(mi)
+		var g := MeshKit.new(mi + 7)
+		var timber := Color(0.36, 0.26, 0.17)
+		var iron := Color(0.33, 0.3, 0.29).lerp(Color(0.45, 0.28, 0.18), 0.35)
+		# Timber sets.
+		var n := maxi(1, int(length / 2.4))
+		var caps: Array = []   # [the cap's middle, half its span] per set, or null where none could stand
+		var sides: Array = []   # the way across, per set
+		for i in n:
+			var here: Array = at.call((i + 0.5) / n)
+			var c: Vector3 = here[0]
+			var along: Vector3 = here[1]
+			var side := along.cross(Vector3.UP)
+			sides.append(side)
+			caps.append(null)
+			var f: Variant = Caves.floor_at(plan, c + Vector3(0, 0.8, 0))
+			if f == null:
+				continue
+			var pf: Vector3 = f
+			var ce: Variant = Caves.ceiling_at(plan, pf + Vector3(0, 0.8, 0))
+			if ce == null or (ce as Vector3).y - pf.y < 1.95:
+				continue
+			var cap_y := minf(pf.y + 2.15, (ce as Vector3).y - 0.14)
+			var feet: Array = []
+			var tops: Array = []
+			for s: float in [-1.0, 1.0]:
+				var dir: Vector3 = side * s
+				var lo: Variant = Caves.wall_at(plan, pf + Vector3(0, 0.5, 0), dir)
+				var hi: Variant = Caves.wall_at(plan, Vector3(pf.x, cap_y - 0.15, pf.z), dir)
+				if lo == null or hi == null:
+					break
+				var dl := Vector2((lo as Vector3).x - pf.x, (lo as Vector3).z - pf.z).length() - 0.14
+				var dh := Vector2((hi as Vector3).x - pf.x, (hi as Vector3).z - pf.z).length() - 0.14
+				if dl < 0.7 or dh < 0.6:
+					break
+				var foot := minf(dl, 1.3)
+				var top := minf(dh, foot)
+				var fy: Variant = Caves.floor_at(plan, pf + dir * foot + Vector3(0, 0.7, 0))
+				if fy == null:
+					break
+				feet.append(Vector3(pf.x, (fy as Vector3).y - 0.1, pf.z) + dir * foot)
+				tops.append(Vector3(pf.x, cap_y - 0.09, pf.z) + dir * top)
+			if feet.size() < 2:
+				continue
+			for j in 2:
+				var pxf := _beam(k, feet[j], tops[j], 0.18, 0.18, timber.lightened(rng.randf_range(-0.06, 0.04)), along)
+				_box_solid(pxf, Vector3(0.18, (feet[j] as Vector3).distance_to(tops[j]), 0.18))
+			var t0: Vector3 = tops[0]
+			var t1: Vector3 = tops[1]
+			var half := maxf(Vector2(t0.x - pf.x, t0.z - pf.z).length(), Vector2(t1.x - pf.x, t1.z - pf.z).length())
+			_beam(k, Vector3(t0.x, cap_y + 0.01, t0.z) - side * 0.22, Vector3(t1.x, cap_y + 0.01, t1.z) + side * 0.22, 0.2, 0.2, timber.darkened(0.08), Vector3.UP)
+			caps[i] = [Vector3(pf.x, cap_y, pf.z), half]
+			# A lantern hung on a nail in one post (every other set); a shovel leaning on one now and then.
+			if i % 2 == 0:
+				var s := 1 if rng.randf() < 0.5 else 0
+				var inward: Vector3 = -side * (1.0 if s == 1 else -1.0)
+				var hook: Vector3 = (feet[s] as Vector3).lerp(tops[s], 0.78) + inward * 0.1
+				k.loft([hook - inward * 0.1, hook + inward * 0.03, hook + inward * 0.05 - Vector3(0, 0.04, 0)], [0.008, 0.008, 0.008], 4, iron)
+				var lc := hook + inward * 0.06 - Vector3(0, 0.24, 0)
+				var lit := _lit_lanterns < MAX_LANTERNS and rng.randf() < 0.65
+				var dummy := MeshKit.new(0)
+				DecorModels._lantern(k, g if lit else dummy, lc, 0.9)
+				if lit:
+					_lit_lanterns += 1
+					_lantern_light(self, lc, Color(1.0, 0.68, 0.34), 7.5)
+				else:
+					k.add_primitive(StructureModels._box(Vector3(0.1, 0.15, 0.1)), Transform3D(Basis(), lc), Color(0.18, 0.17, 0.15), 0.0, 0.0)
+			elif rng.randf() < 0.25:
+				var s := rng.randi() % 2
+				var post_top: Vector3 = (feet[s] as Vector3).lerp(tops[s], 0.5)
+				var dirv: Vector3 = (post_top - mid)
+				dirv.y = 0.0
+				var foot_p: Vector3 = Vector3(post_top.x, (feet[s] as Vector3).y + 0.1, post_top.z) - dirv.normalized() * 0.4 + along * 0.15
+				k.loft([foot_p, post_top + along * 0.12], [0.022, 0.02], 5, Color(0.5, 0.38, 0.25))
+				k.add_primitive(StructureModels._box(Vector3(0.2, 0.26, 0.02)), Transform3D(Basis.looking_at(post_top - foot_p, along), foot_p + (foot_p - post_top).normalized() * 0.1), iron, 0.0, 0.03)
+		# Boards laid over the caps from one set to the next.
+		for i in n - 1:
+			if caps[i] == null or caps[i + 1] == null:
+				continue
+			var ca: Vector3 = caps[i][0]
+			var cb: Vector3 = caps[i + 1][0]
+			var hw := minf(float(caps[i][1]), float(caps[i + 1][1]))
+			var way := (cb - ca).normalized()
+			for o: float in [-0.62, -0.2, 0.2, 0.62]:
+				var oa: Vector3 = (sides[i] as Vector3) * o * hw + Vector3(0, 0.135, 0)
+				var ob: Vector3 = (sides[i + 1] as Vector3) * o * hw + Vector3(0, 0.135, 0)
+				_beam(k, ca + oa - way * 0.1, cb + ob + way * 0.1, 0.24, 0.045, timber.lightened(rng.randf_range(-0.04, 0.08)), Vector3.UP)
+		# Rails on sleepers, following the floor.
+		var railed := rng.randf() < 0.8
+		var pts: Array = []
+		if railed:
+			var steps := maxi(2, int(length / 0.65))
+			for i in steps + 1:
+				var here: Array = at.call(float(i) / steps)
+				var c: Vector3 = here[0]
+				var side: Vector3 = (here[1] as Vector3).cross(Vector3.UP)
+				var hy := -1e9
+				for s: float in [-1.0, 1.0]:
+					var f: Variant = Caves.floor_at(plan, c + side * s * 0.42 + Vector3(0, 0.8, 0))
+					if f == null:
+						railed = false
+						break
+					hy = maxf(hy, (f as Vector3).y - 0.05)
+				if not railed:
+					break
+				pts.append([Vector3(c.x, hy, c.z), side])
+		if railed:
+			for i in pts.size() - 1:
+				var p: Vector3 = pts[i][0]
+				var ps: Vector3 = pts[i][1]
+				var q: Vector3 = pts[i + 1][0]
+				var qs: Vector3 = pts[i + 1][1]
+				# A sleeper midway (none at the ends: a stretch carries straight on from the one before).
+				var ms := (ps + qs).normalized()
+				var yaw := atan2(-ms.z, ms.x)   # (its length across)
+				k.add_primitive(StructureModels._box(Vector3(1.05, 0.07, 0.16)), Transform3D(Basis(Vector3.UP, yaw + rng.randf_range(-0.05, 0.05)), (p + q) * 0.5 + Vector3(0, minf(p.y, q.y) - (p.y + q.y) * 0.5, 0)), timber.darkened(rng.randf_range(0.1, 0.25)), 0.0, 0.05)
+				var way := (q - p).normalized()
+				for s: float in [-1.0, 1.0]:
+					var ra := p + ps * s * 0.38 + Vector3(0, 0.065, 0)
+					var rb := q + qs * s * 0.38 + Vector3(0, 0.065, 0)
+					# Each length overlaps the next a little (but not past the stretch's own ends).
+					_beam(k, ra - way * (0.012 if i > 0 else 0.0), rb + way * (0.012 if i < pts.size() - 2 else 0.0), 0.05, 0.06, iron, Vector3.UP)
+			# A cart left on the rails.
+			if rng.randf() < 0.4 and pts.size() >= 4:
+				var j := rng.randi_range(1, pts.size() - 2)
+				var cp: Vector3 = pts[j][0] + Vector3(0, 0.1, 0)
+				var cs: Vector3 = pts[j][1]
+				var cw := Vector3.UP.cross(cs)
+				var xf := Transform3D(Basis(Vector3.UP, atan2(cw.x, cw.z)), cp)
+				_place("ore_cart" if rng.randf() < 0.6 else "cart", xf)
+				_box_solid(Transform3D(xf.basis, cp + Vector3(0, 0.45, 0)), Vector3(0.85, 0.9, 1.15))
+		# A crate or a barrel against the wall.
+		if rng.randf() < 0.45:
+			var s := 1.0 if rng.randf() < 0.5 else -1.0
+			var here: Array = at.call(rng.randf_range(0.2, 0.8))
+			var c: Vector3 = here[0]
+			var side: Vector3 = (here[1] as Vector3).cross(Vector3.UP)
+			var w: Variant = Caves.wall_at(plan, c + Vector3(0, 0.5, 0), side * s)
+			if w != null:
+				var spot := Vector3((w as Vector3).x, c.y, (w as Vector3).z) - side * s * 0.45
+				var f: Variant = Caves.floor_at(plan, spot + Vector3(0, 0.8, 0))
+				if f != null and Caves.void_distance(plan, (f as Vector3) + Vector3(0, 0.5, 0)) < -0.32:
+					var kind := "crate" if rng.randf() < 0.55 else "barrel"
+					var xf := Transform3D(Basis(Vector3.UP, rng.randf() * TAU), (f as Vector3) - Vector3(0, 0.07, 0))
+					_place(kind, xf)
+					_box_solid(Transform3D(xf.basis, xf.origin + Vector3(0, 0.4, 0)), Vector3(0.62, 0.8, 0.62))
+		_merge(mid, k, Transform3D.IDENTITY, Caves.sky_seen(plan, mid + Vector3(0, 1.0, 0)), false, true)
+		if not g.is_empty():
+			_merge(mid, g, Transform3D.IDENTITY, 1.0, true, true)
+
+
+# --- Lost explorers ---------------------------------------------------------------------------------------------
+
+## Someone who never found the way out: a skeleton sat back against the wall in the rags of their clothes and their
+## boots, one knee up, a hat fallen beside them, their lantern dropped on its side and their pick on the floor. Their
+## pack, still full, leans by them (opens like a supply chest).
+func _build_remains(plan: Dictionary) -> void:
+	var remains: Array = plan.get("remains", [])
+	for i in remains.size():
+		var spot: Vector3 = remains[i][0]
+		var yaw := float(remains[i][1])
+		var xf := Transform3D(Basis(Vector3.UP, yaw), spot - Vector3(0, 0.05, 0))
+		var rng := RandomNumberGenerator.new()
+		rng.seed = hash([spot, "remains"])
+		var k := MeshKit.new(i + 300)
+		var bone := Color(0.8, 0.76, 0.66)
+		var dark := Color(0.1, 0.08, 0.07)
+		var cloth := Color(0.42, 0.36, 0.28).lerp(Color(0.3, 0.32, 0.36), rng.randf())
+		var leather := Color(0.3, 0.2, 0.13)
+		# Pelvis in the rags of their breeches, the spine leaning back to the wall, ribs round it.
+		k.add_primitive(MeshKit.sphere(0.12, 8, 5), Transform3D(Basis.from_scale(Vector3(1.35, 0.7, 0.95)), Vector3(0, 0.12, -0.16)), bone, 0.05, 0.04)
+		k.add_primitive(MeshKit.sphere(0.2, 8, 5), Transform3D(Basis.from_scale(Vector3(1.15, 0.38, 1.1)), Vector3(0, 0.1, -0.02)), cloth.darkened(0.1), 0.25, 0.1)
+		var spine: Array = [Vector3(0, 0.16, -0.2), Vector3(0, 0.42, -0.3), Vector3(0, 0.66, -0.36), Vector3(0.02, 0.8, -0.37)]
+		k.loft(spine, [0.024, 0.026, 0.024, 0.02], 5, bone, Callable(), Callable(), true, true, 0.25)
+		for r in 5:
+			var y := 0.42 + r * 0.055
+			var sp := Vector3(0, y, -0.3 - r * 0.012)
+			var w := 0.13 - absf(r - 1.5) * 0.012
+			for s: float in [-1.0, 1.0]:
+				k.loft([sp + Vector3(s * 0.02, 0, 0), sp + Vector3(s * w, -0.02, 0.05), sp + Vector3(s * w * 0.85, -0.05, 0.14), sp + Vector3(s * 0.03, -0.07, 0.18)],
+					[0.011, 0.012, 0.011, 0.009], 4, bone)
+		# A torn shirt still over the shoulders.
+		k.add_primitive(MeshKit.sphere(0.17, 8, 5), Transform3D(Basis.from_scale(Vector3(1.15, 0.5, 0.55)), Vector3(0, 0.7, -0.33)), cloth, 0.35, 0.1)
+		# The skull, fallen forward and to one side; dark eyes; the jaw dropped.
+		var hb := Basis(Vector3.FORWARD, 0.35) * Basis(Vector3.RIGHT, 0.45)
+		var head := Vector3(0.06, 0.9, -0.3)
+		k.add_primitive(MeshKit.sphere(0.1, 10, 7), Transform3D(hb.scaled(Vector3(0.88, 1.0, 1.1)), head), bone, 0.02, 0.04)
+		for s: float in [-1.0, 1.0]:
+			k.add_primitive(MeshKit.sphere(0.025, 6, 4), Transform3D(hb, head + hb * Vector3(s * 0.038, 0.0, 0.088)), dark, 0.0, 0.0)
+		k.add_primitive(MeshKit.sphere(0.012, 5, 3), Transform3D(hb, head + hb * Vector3(0, -0.04, 0.1)), dark, 0.0, 0.0)
+		k.add_primitive(StructureModels._box(Vector3(0.1, 0.03, 0.08)), Transform3D(hb * Basis(Vector3.RIGHT, 0.4), head + hb * Vector3(0, -0.1, 0.06)), bone.darkened(0.05), 0.0, 0.03)
+		# Arms: one hanging to the floor, one across the lap.
+		for s: float in [-1.0, 1.0]:
+			var sh := Vector3(s * 0.15, 0.68, -0.34)
+			var elbow := Vector3(s * 0.24, 0.38, -0.24) if s < 0 else Vector3(0.2, 0.34, -0.16)
+			var wrist := Vector3(s * 0.3, 0.06, -0.06) if s < 0 else Vector3(0.02, 0.2, 0.04)
+			k.loft([Vector3(0, 0.7, -0.35), sh], [0.012, 0.012], 4, bone)
+			k.loft([sh, elbow], [0.02, 0.016], 5, bone)
+			k.loft([elbow, wrist], [0.015, 0.013], 5, bone)
+			for f in 3:
+				var tip := wrist + Vector3(s * (0.03 + f * 0.015), -0.02 if s < 0 else -0.04, 0.06 + f * 0.01)
+				k.loft([wrist, tip], [0.006, 0.005], 3, bone)
+		# Legs in tattered breeches and old boots, the left knee up.
+		for s: float in [-1.0, 1.0]:
+			var hip := Vector3(s * 0.09, 0.12, -0.12)
+			var knee := Vector3(-0.12, 0.36, 0.18) if s < 0 else Vector3(0.14, 0.1, 0.3)
+			var ankle := Vector3(-0.15, 0.08, 0.42) if s < 0 else Vector3(0.17, 0.08, 0.68)
+			k.loft([hip, knee], [0.03, 0.022], 5, bone)
+			k.loft([hip, hip.lerp(knee, 0.6)], [0.07, 0.06], 6, cloth.darkened(0.08), Callable(), Callable(), true, true, 0.2)
+			k.loft([knee, ankle.lerp(knee, 0.45)], [0.02, 0.018], 5, bone)
+			var toe := ankle + Vector3(s * 0.03, -0.03, 0.2)
+			k.loft([ankle.lerp(knee, 0.45), ankle, ankle + Vector3(0, -0.04, 0.06), toe], [0.055, 0.058, 0.055, 0.04], 7, leather)
+		# Their hat, fallen beside them; their lantern on its side; their pick.
+		var hat := Vector3(-0.42, 0.02, 0.22)
+		k.add_primitive(MeshKit.cylinder(0.2, 0.2, 0.02, 12), Transform3D(Basis(Vector3.RIGHT, 0.08), hat), leather.lightened(0.05), 0.08, 0.06)
+		k.add_primitive(MeshKit.cylinder(0.1, 0.12, 0.12, 10), Transform3D(Basis(Vector3.RIGHT, 0.08), hat + Vector3(0, 0.07, 0)), leather.lightened(0.02), 0.06, 0.06)
+		var lk := MeshKit.new(0)
+		var lantern := MeshKit.new(1)
+		DecorModels._lantern(lantern, lk, Vector3.ZERO, 0.9)
+		k.append_kit(lantern, Transform3D(Basis(Vector3.FORWARD, PI * 0.5) * Basis(Vector3.UP, 0.4), Vector3(0.42, 0.09, 0.28)))
+		k.add_primitive(StructureModels._box(Vector3(0.09, 0.14, 0.09)), Transform3D(Basis(Vector3.FORWARD, PI * 0.5), Vector3(0.42, 0.09, 0.28)), Color(0.2, 0.19, 0.16), 0.0, 0.0)
+		k.loft([Vector3(-0.55, 0.03, 0.05), Vector3(-0.38, 0.03, 0.8)], [0.022, 0.02], 5, Color(0.45, 0.34, 0.22))
+		k.loft([Vector3(-0.62, 0.04, 0.8), Vector3(-0.38, 0.05, 0.82), Vector3(-0.14, 0.04, 0.78)], [0.018, 0.035, 0.014], 6, Color(0.3, 0.29, 0.3))
+		# The pack: by whichever side has room.
+		var pack := Vector3.INF
+		for cand: Vector3 in [Vector3(0.5, 0, -0.14), Vector3(-0.52, 0, -0.14), Vector3(0.36, 0, 0.55)]:
+			if Caves.void_distance(plan, xf * (cand + Vector3(0, 0.32, 0))) < -0.14:
+				pack = cand
+				break
+		if pack != Vector3.INF:
+			var pb := Basis(Vector3.UP, rng.randf_range(-0.4, 0.4)) * Basis(Vector3.RIGHT, -0.12)
+			_pack(k, Transform3D(pb, pack), rng)
+			var body := StaticBody3D.new()
+			body.collision_layer = TerrainChunk.LAYER_INTERACT | TerrainChunk.LAYER_SOLID
+			body.collision_mask = 0
+			body.transform = xf * Transform3D(Basis(), pack)
+			body.set_meta("loot_key", "cave_chest_%d" % (Caves.REMAINS_KEY + i))
+			body.set_meta("loot_title", "Explorer's pack")
+			var cs := CollisionShape3D.new()
+			var box := BoxShape3D.new()
+			box.size = Vector3(0.46, 0.6, 0.36)
+			cs.shape = box
+			cs.position.y = 0.3
+			body.add_child(cs)
+			add_child(body)
+		_merge(spot, k, xf, Caves.sky_seen(plan, spot + Vector3(0, 0.5, 0)))
+
+
+## A canvas pack standing on its base (origin) facing +z: a rounded body with a flap buckled down over its top, a
+## pocket on its front, a blanket rolled and strapped on top and a tin cup hanging off the side.
+static func _pack(k: MeshKit, xf: Transform3D, rng: RandomNumberGenerator) -> void:
+	var canvas := Color(0.5, 0.44, 0.32).darkened(rng.randf_range(0.0, 0.12))
+	var strap := Color(0.28, 0.19, 0.12)
+	k.add_primitive(MeshKit.sphere(0.2, 10, 7), xf * Transform3D(Basis.from_scale(Vector3(1.05, 1.3, 0.8)), Vector3(0, 0.25, 0)), canvas, 0.1, 0.08)
+	k.add_primitive(MeshKit.sphere(0.17, 9, 5), xf * Transform3D(Basis.from_scale(Vector3(1.2, 0.5, 1.0)), Vector3(0, 0.46, 0.02)), canvas.darkened(0.1), 0.06, 0.06)
+	k.add_primitive(MeshKit.sphere(0.1, 8, 5), xf * Transform3D(Basis.from_scale(Vector3(1.3, 1.0, 0.6)), Vector3(0, 0.2, 0.15)), canvas.lightened(0.05), 0.08, 0.06)
+	for x in [-0.09, 0.09]:
+		k.add_primitive(StructureModels._box(Vector3(0.035, 0.22, 0.02)), xf * Transform3D(Basis(Vector3.RIGHT, -0.5), Vector3(x, 0.4, 0.14)), strap, 0.0, 0.03)
+		k.add_primitive(StructureModels._box(Vector3(0.04, 0.04, 0.01)), xf * Transform3D(Basis(Vector3.RIGHT, -0.5), Vector3(x, 0.33, 0.18)), Color(0.7, 0.6, 0.35), 0.0, 0.0)
+	k.add_primitive(MeshKit.cylinder(0.08, 0.08, 0.5, 10), xf * Transform3D(Basis(Vector3.FORWARD, PI * 0.5), Vector3(0, 0.62, -0.02)), Color(0.45, 0.2, 0.18), 0.05, 0.08)
+	for x in [-0.15, 0.15]:
+		k.add_primitive(MeshKit.cylinder(0.085, 0.085, 0.03, 10), xf * Transform3D(Basis(Vector3.FORWARD, PI * 0.5), Vector3(x, 0.62, -0.02)), strap, 0.0, 0.03)
+	k.loft([xf * Vector3(0.22, 0.2, 0.0), xf * Vector3(0.25, 0.08, 0.0), xf * Vector3(0.25, 0.0, 0.0)], [0.05, 0.055, 0.05], 8, Color(0.6, 0.6, 0.62), Callable(), Callable(), true, false)
+
+
+# --- Lairs ------------------------------------------------------------------------------------------------------
+
+## Where a cave beast sleeps: a trodden ring of matted fur and dry grass round a hollow, the bones of what it ate
+## scattered about (long bones, a ribcage half sunk in the floor, horned skulls).
+func _build_lairs(plan: Dictionary) -> void:
+	for lair: Vector3 in plan.get("lairs", []):
+		var rng := RandomNumberGenerator.new()
+		rng.seed = hash([lair, "lair"])
+		var k := MeshKit.new(hash(lair))
+		var fur := Color(0.26, 0.21, 0.17)
+		var straw := Color(0.55, 0.47, 0.3)
+		var bone := Color(0.78, 0.74, 0.64)
+		var on_floor := func(p: Vector3) -> Vector3:
+			var f: Variant = Caves.floor_at(plan, Vector3(p.x, lair.y + 0.7, p.z))
+			return Vector3(p.x, (f as Vector3).y - 0.05 if f != null else lair.y, p.z)
+		k.add_primitive(MeshKit.cylinder(0.85, 0.9, 0.04, 14), Transform3D(Basis(), on_floor.call(lair) + Vector3(0, 0.01, 0)), fur.darkened(0.25), 0.1, 0.08)
+		for i in 15:
+			var ang := TAU * i / 15.0 + rng.randf_range(-0.12, 0.12)
+			var rr := rng.randf_range(0.72, 0.95)
+			var p: Vector3 = on_floor.call(lair + Vector3(cos(ang), 0, sin(ang)) * rr)
+			k.add_primitive(MeshKit.sphere(0.28, 7, 4), Transform3D(Basis(Vector3.UP, -ang).scaled(Vector3(0.75, 0.32, 1.35)), p + Vector3(0, 0.04, 0)), fur.lerp(straw, rng.randf() * 0.7), 0.35, 0.12)
+		for i in 9:
+			var ang := rng.randf() * TAU
+			var p: Vector3 = on_floor.call(lair + Vector3(cos(ang), 0, sin(ang)) * rng.randf_range(1.3, 2.8))
+			if Caves.void_distance(plan, p + Vector3(0, 0.3, 0)) > -0.2:
+				continue
+			var roll := rng.randf()
+			if roll < 0.55:   # a long bone, knobbed at the ends
+				var d := Vector3(cos(ang * 3.0), 0, sin(ang * 3.0)) * rng.randf_range(0.2, 0.3)
+				k.loft([p - d + Vector3(0, 0.03, 0), p + d + Vector3(0, 0.03, 0)], [0.028, 0.024], 5, bone)
+				for e: Vector3 in [p - d, p + d]:
+					k.add_primitive(MeshKit.sphere(0.042, 6, 4), Transform3D(Basis(), e + Vector3(0, 0.03, 0)), bone, 0.1, 0.03)
+			elif roll < 0.8:   # a horned skull
+				var b := Basis(Vector3.UP, rng.randf() * TAU) * Basis(Vector3.FORWARD, rng.randf_range(-0.3, 0.3))
+				k.add_primitive(MeshKit.sphere(0.1, 8, 6), Transform3D(b.scaled(Vector3(0.9, 0.75, 1.0)), p + Vector3(0, 0.07, 0)), bone, 0.05, 0.04)
+				k.loft([p + b * Vector3(0, 0.05, 0.05), p + b * Vector3(0, 0.03, 0.22)], [0.06, 0.035], 6, bone)
+				for s: float in [-1.0, 1.0]:
+					k.add_primitive(MeshKit.sphere(0.022, 5, 3), Transform3D(b, p + b * Vector3(s * 0.05, 0.09, 0.07)), Color(0.1, 0.08, 0.07), 0.0, 0.0)
+					k.loft([p + b * Vector3(s * 0.06, 0.12, -0.02), p + b * Vector3(s * 0.17, 0.18, -0.08), p + b * Vector3(s * 0.2, 0.27, 0.02)], [0.025, 0.017, 0.006], 5, Color(0.36, 0.32, 0.26))
+			else:   # a ribcage, half sunk in the floor
+				var b := Basis(Vector3.UP, rng.randf() * TAU)
+				k.loft([p + b * Vector3(0, 0.12, -0.3), p + b * Vector3(0, 0.15, 0.3)], [0.03, 0.025], 5, bone)
+				for r in 5:
+					var z := -0.24 + r * 0.12
+					for s: float in [-1.0, 1.0]:
+						k.loft([p + b * Vector3(0, 0.14, z), p + b * Vector3(s * 0.16, 0.1, z + 0.02), p + b * Vector3(s * 0.22, -0.04, z + 0.04)], [0.014, 0.013, 0.011], 4, bone)
+		_merge(lair, k, Transform3D.IDENTITY, Caves.sky_seen(plan, lair + Vector3(0, 0.6, 0)), false, true)
+
+
+# --- Underground waterfalls -------------------------------------------------------------------------------------
+
+## Water pouring out of a crack in the ceiling into a pool or a lake: a ribbon of white water, wet dark stones round
+## the crack, foam where it lands; spray, falling streaks and its rush only while you're near.
+func _build_falls(plan: Dictionary) -> void:
+	for f: Array in plan.get("falls", []):
+		var top: Vector3 = f[0]
+		var wy := float(f[1])
+		var w := float(f[2])
+		var h := top.y - wy
+		var rng := RandomNumberGenerator.new()
+		rng.seed = hash([top, "fall"])
+		var k := MeshKit.new(hash(top))
+		var foam := Color(0.8, 0.88, 0.94)
+		var deep := Color(0.46, 0.62, 0.72)
+		# Strands of water side by side across its width, each wavering as it falls and spreading as it goes.
+		var strands := maxi(4, int(w / 0.12))
+		var across := Vector3(cos(top.x * 1.7), 0, sin(top.x * 1.7))
+		for j in strands:
+			var off := (float(j) / (strands - 1) - 0.5) * w * 0.9
+			var ph := rng.randf() * TAU
+			var path: Array = []
+			var radii: Array = []
+			var r0 := rng.randf_range(0.045, 0.08)
+			for i in 13:
+				var t := i / 12.0
+				var sway := across * (off * lerpf(0.4, 1.3, t) + sin(t * 6.0 + ph) * 0.09 * t) + across.cross(Vector3.UP) * (sin(t * 5.0 + ph * 1.3) * 0.08 * t + (off * 0.3 if j % 2 == 0 else -off * 0.2) * t)
+				path.append(Vector3(top.x, lerpf(top.y + 0.4, wy - 0.06, t), top.z) + sway)
+				radii.append(r0 * lerpf(0.7, 1.6, t) * (1.0 + 0.3 * sin(t * 13.0 + ph * 2.0)))
+			var c0 := foam.lerp(deep, rng.randf_range(0.0, 0.3))
+			k.loft(path, radii, 6, c0, func(t: float, ang: float) -> Color:
+				return c0.lerp(foam, 0.5 * absf(sin(ang * 2.0 + t * 19.0 + ph))), Callable(), false, false, 0.03)
+		# Foam on the water where it lands.
+		for i in 9:
+			var ang := TAU * i / 9.0 + rng.randf_range(-0.2, 0.2)
+			var p := Vector3(top.x + cos(ang) * w * 0.75, wy + 0.012, top.z + sin(ang) * w * 0.75)
+			k.add_primitive(MeshKit.sphere(w * 0.38, 7, 4), Transform3D(Basis(Vector3.UP, ang).scaled(Vector3(1.2, 0.12, 0.8)), p), foam.darkened(rng.randf_range(0.0, 0.12)), 0.3, 0.06)
+		# Wet dark stones round the crack.
+		for i in 7:
+			var ang := TAU * i / 7.0 + rng.randf_range(-0.25, 0.25)
+			var p := top + Vector3(cos(ang) * w * 0.85, 0.08, sin(ang) * w * 0.85)
+			var col := Game.palette.rock.darkened(0.35).lerp(Color(0.2, 0.3, 0.22), rng.randf() * 0.5)
+			k.add_primitive(MeshKit.sphere(rng.randf_range(0.18, 0.3), 7, 4), Transform3D(Basis(Vector3.UP, ang).scaled(Vector3(1.3, 0.7, 1.0)), p), col, 0.35, 0.08)
+		_merge(top, k, Transform3D.IDENTITY, Caves.sky_seen(plan, Vector3(top.x, wy + 1.0, top.z)), false, true)
+		var node := Node3D.new()
+		node.position = Vector3(top.x, wy + 0.1, top.z)
+		add_child(node)
+		var spray := Effects.spray(w * 1.2)
+		node.add_child(spray)
+		var stream := Effects.fall_stream(w, h)
+		stream.position = Vector3(0, h - 0.2, 0)
+		node.add_child(stream)
+		var rush := Audio.rush_loop(node)
+		rush.volume_db = -3.0
+		rush.unit_size = 3.0
+		_falls.append([Vector3(top.x, (top.y + wy) * 0.5, top.z), spray, stream, rush])

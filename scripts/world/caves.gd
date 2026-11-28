@@ -420,7 +420,7 @@ const MINE_STRETCHES := 26
 const MAX_REMAINS := 10
 const REMAINS_KEY := 1000   ## an explorer's pack opens as cave_chest_<REMAINS_KEY + i>
 
-##   mines:   [[a, b, floor at a, floor at b, radius at a, radius at b]] tunnel pieces shored with timber, railed
+##   mines:   [[floor points along the middle of a run of tunnel]] stretches shored with timber, railed
 ##   remains: [[floor spot, facing (yaw, back to the wall)]] an explorer who never got out, and their pack
 ##   falls:   [[top (the crack in the ceiling), water level, width]] water pouring into a pool or lake
 static func _dress_more(plan: Dictionary, gen: WorldGen) -> void:
@@ -443,52 +443,74 @@ static func _dress_more(plan: Dictionary, gen: WorldGen) -> void:
 			if p.distance_to(q) < reach:
 				return false
 		return true
-	# Mine workings: tunnel pieces, level enough and of a mine's size, away from the mouths; near the old miners'
-	# camps first, then here and there.
+	# Mine workings: runs of tunnel, level enough and of a mine's size, away from the mouths and everything else;
+	# near the old miners' camps first, then here and there. Each is the floor along its middle, a point a piece.
 	var cands: Array = []
-	for si in plan.segs.size():
-		var sg: Array = plan.segs[si]
-		if float(sg[6]) <= NO_FLOOR * 0.5 or float(sg[8]) < NO_CEILING * 0.5:
-			continue   # a lake's basin, a pool's, a rift
-		var a: Vector3 = sg[0]
-		var b: Vector3 = sg[1]
-		var flat := Vector2(b.x - a.x, b.z - a.z).length()
-		if flat < 3.5 or float(sg[4]) < 14.0 or float(sg[5]) < 14.0:
-			continue
-		var ra := float(sg[2])
-		var rb := float(sg[3])
-		if ra < 1.35 or rb < 1.35 or ra > 2.6 or rb > 2.6:
-			continue
-		if absf(float(sg[7]) - float(sg[6])) / flat > 0.22:
-			continue
-		var fa := Vector3(a.x, float(sg[6]), a.z)
-		var fb := Vector3(b.x, float(sg[7]), b.z)
-		if not clear_of.call((fa + fb) * 0.5, 6.0) or _near_air(gen, mouths, fa + Vector3(0, 2.0, 0)) or _near_air(gen, mouths, fb + Vector3(0, 2.0, 0)):
-			continue
-		var near_camp := 1e9
-		for cp: Array in plan.get("camps", []):
-			near_camp = minf(near_camp, (cp[0] as Vector3).distance_to((fa + fb) * 0.5))
-		cands.append([near_camp + rng.randf() * 30.0, [a, b, fa, fb, ra, rb]])
+	var run: Array = []
+	var segs: Array = plan.segs
+	for si in segs.size() + 1:
+		var sg: Array = segs[si] if si < segs.size() else []
+		var good := not sg.is_empty()
+		if good:
+			var a: Vector3 = sg[0]
+			var b: Vector3 = sg[1]
+			var flat := Vector2(b.x - a.x, b.z - a.z).length()
+			good = float(sg[6]) > NO_FLOOR * 0.5 and float(sg[8]) > NO_CEILING * 0.5 and flat > 0.4 \
+				and float(sg[4]) > 14.0 and float(sg[5]) > 14.0 \
+				and float(sg[2]) > 1.9 and float(sg[3]) > 1.9 and float(sg[2]) < 3.9 and float(sg[3]) < 3.9 \
+				and absf(float(sg[7]) - float(sg[6])) / flat < 0.22
+			var fa := Vector3(a.x, float(sg[6]), a.z)
+			var fb := Vector3(b.x, float(sg[7]), b.z)
+			if good and not clear_of.call(fb, 6.0):
+				good = false
+			if good and _near_air(gen, mouths, fb + Vector3(0, 2.2, 0)):
+				good = false
+			if good and not run.is_empty() and (run[run.size() - 1] as Vector3).distance_to(fa) > 0.05:
+				run = []   # not joined on to the last piece: a new run
+			if good:
+				if run.is_empty():
+					if not clear_of.call(fa, 6.0) or _near_air(gen, mouths, fa + Vector3(0, 2.2, 0)):
+						continue
+					run.append(fa)
+				run.append(fb)
+				# Long enough (and not yet too long): one stretch, and the next starts from here.
+				var length := 0.0
+				for k in range(1, run.size()):
+					length += Vector2((run[k] as Vector3).x - (run[k - 1] as Vector3).x, (run[k] as Vector3).z - (run[k - 1] as Vector3).z).length()
+				if length >= 7.0:
+					var near_camp := 1e9
+					for cp: Array in plan.get("camps", []):
+						near_camp = minf(near_camp, (cp[0] as Vector3).distance_to(run[run.size() / 2]))
+					cands.append([near_camp + rng.randf() * 40.0, run])
+					run = []
+				continue
+		run = []
 	cands.sort_custom(func(x: Array, y: Array) -> bool: return float(x[0]) < float(y[0]))
 	var mines: Array = []
 	for cd: Array in cands:
 		if mines.size() >= MINE_STRETCHES:
 			break
-		mines.append(cd[1])
+		var far := true
+		for m: Array in mines:
+			if (m[0] as Vector3).distance_to(cd[1][0]) < 4.0:
+				far = false
+		if far:
+			mines.append(cd[1])
 	# Ore along the mine walls (on the end of the ore list: the ids of the ore already planned stay as they were).
 	var added := 0
 	for m: Array in mines:
 		if added >= 40:
 			break
-		var fa: Vector3 = m[2]
-		var fb: Vector3 = m[3]
-		var along := (fb - fa)
-		along.y = 0.0
-		var side := along.normalized().cross(Vector3.UP)
 		for k in 2:
 			if rng.randf() < 0.45:
 				continue
-			var p := fa.lerp(fb, rng.randf_range(0.2, 0.8)) + side * (1.0 if rng.randf() < 0.5 else -1.0) * float(m[4]) * 0.55 + Vector3(0, 0.3, 0)
+			var i := rng.randi_range(1, m.size() - 1)
+			var fa: Vector3 = m[i - 1]
+			var fb: Vector3 = m[i]
+			var along := fb - fa
+			along.y = 0.0
+			var side := along.normalized().cross(Vector3.UP)
+			var p := fa.lerp(fb, rng.randf()) + side * (1.0 if rng.randf() < 0.5 else -1.0) * 1.4 + Vector3(0, 0.3, 0)
 			var at: Variant = settle(plan, p, 0.4)
 			if at == null:
 				continue
@@ -540,15 +562,17 @@ static func _dress_more(plan: Dictionary, gen: WorldGen) -> void:
 	for lk: Array in plan.get("lakes", []):
 		waters.append([lk[0], float(lk[1]) * 0.45])
 	for wt: Array in waters:
-		if rng.randf() > 0.55:
+		if rng.randf() > 0.8:
 			continue
 		var c: Vector3 = wt[0]
-		var ang := rng.randf() * TAU
-		var at := c + Vector3(cos(ang), 0, sin(ang)) * float(wt[1]) * rng.randf()
-		var ce: Variant = ceiling_at(plan, at + Vector3(0, 0.5, 0))
-		if ce == null or (ce as Vector3).y - c.y < 3.0 or _near_air(gen, mouths, ce):
-			continue
-		falls.append([ce, c.y, rng.randf_range(0.35, 0.8)])
+		for tries in 3:   # (a few spots: the ceiling's high over some of the water and not the rest)
+			var ang := rng.randf() * TAU
+			var at := c + Vector3(cos(ang), 0, sin(ang)) * float(wt[1]) * rng.randf()
+			var ce: Variant = ceiling_at(plan, at + Vector3(0, 0.5, 0))
+			if ce == null or (ce as Vector3).y - c.y < 3.0 or _near_air(gen, mouths, (ce as Vector3) + Vector3(0, 0.5, 0)):
+				continue
+			falls.append([ce, c.y, rng.randf_range(0.5, 1.1)])
+			break
 	plan.falls = falls
 
 

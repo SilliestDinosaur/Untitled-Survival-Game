@@ -116,11 +116,16 @@ func _run_extra() -> void:
 	var walk := func(n: Node, f: Callable) -> void:
 		for c in n.get_children():
 			if c is MeshInstance3D and (c as MeshInstance3D).mesh is ArrayMesh:
-				meshes["%s/%s" % [n.name, c.name]] = (c as MeshInstance3D).mesh
+				meshes["%s/%s %s" % [n.name, c.name, (c as Node3D).global_position.snapped(Vector3.ONE * 0.01)]] = (c as MeshInstance3D).mesh
 			f.call(c, f)
 	var cf := _main.get_node_or_null("CaveFeatures")
 	if cf:
 		walk.call(cf, walk)
+		# The models set down in many places (chests, crates, carts...), each on its own too.
+		for kind: String in cf._prefabs:
+			var copy := MeshKit.new(0)
+			copy.append_kit(cf._prefabs[kind][0], Transform3D.IDENTITY)
+			meshes["prefab " + kind] = copy.commit(null)
 	var game := root.get_node("Game")
 	for sp in game.fauna.species:
 		for m in [sp.body_mesh, sp.head_mesh, sp.leg_mesh, sp.hind_leg_mesh, sp.wing_mesh]:
@@ -214,6 +219,7 @@ func _zfight(mesh: ArrayMesh, verbose: bool) -> int:
 	if mesh == null or mesh.get_surface_count() == 0:
 		return 0
 	var pos: PackedVector3Array = mesh.surface_get_arrays(0)[Mesh.ARRAY_VERTEX]
+	var cols: Variant = mesh.surface_get_arrays(0)[Mesh.ARRAY_COLOR]
 	var buckets := {}
 	var tris: Array = []
 	var floor_y := INF   # faces down on the model's very bottom rest on the ground: never seen
@@ -233,7 +239,7 @@ func _zfight(mesh: ArrayMesh, verbose: bool) -> int:
 		if n.y < -0.95 and absf(a.y - floor_y) < 0.002 and absf(b.y - floor_y) < 0.002:
 			continue
 		var i := tris.size()
-		tris.append([a, b, c, n, d])
+		tris.append([a, b, c, n, d, (cols as PackedColorArray)[t - 3].linear_to_srgb() if cols is PackedColorArray and (cols as PackedColorArray).size() > t - 3 else Color()])
 		var key := [roundi(n.x * 30.0), roundi(n.y * 30.0), roundi(n.z * 30.0), roundi(d * 20000.0)]
 		if not buckets.has(key):
 			buckets[key] = []
@@ -264,7 +270,7 @@ func _zfight(mesh: ArrayMesh, verbose: bool) -> int:
 				if _overlap(A, B):
 					found += 1
 					if verbose and found <= int(OS.get_environment("SHOW") if OS.get_environment("SHOW") != "" else "6"):
-						print("   zfight near ", (A[0] + A[1] + A[2]) / 3.0)
+						print("   zfight near ", (A[0] + A[1] + A[2]) / 3.0, (" n %s  A %s %s %s %s  B %s %s %s %s" % [A[3], A[0], A[1], A[2], A[5], B[0], B[1], B[2], B[5]]) if OS.get_environment("VERBOSE") == "2" else "")
 	return found
 
 

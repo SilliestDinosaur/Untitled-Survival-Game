@@ -574,7 +574,9 @@ func _update_looking_at() -> void:
 		var key := String(body.get_meta("loot_key"))
 		var opened: bool = Game.looted.has(key)
 		var title: String = {"cave": "Supply chest", "ruin": "Old chest", "vault": "Stone coffer"}.get(key.get_slice("_", 0), "Chest")
-		looking_at = {"name": title, "label": "Empty" if opened else "Chest", "loot_key": key, "interact": "" if opened else "Open"}
+		if body.has_meta("loot_title"):
+			title = String(body.get_meta("loot_title"))   # (an explorer's pack)
+		looking_at = {"name": title, "label": "Empty" if opened else ("Pack" if body.has_meta("loot_title") else "Chest"), "loot_key": key, "interact": "" if opened else "Open"}
 		return
 	if body.has_meta("pickup"):
 		var pid: String = body.get_meta("pickup")

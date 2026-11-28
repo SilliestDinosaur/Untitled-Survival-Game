@@ -524,7 +524,7 @@ func commit(material: Material) -> ArrayMesh:
 				continue
 			# Steps of ~0.02 mm on each axis that are different for every two parts of a model (they only repeat after
 			# a hundred parts), so no two parts' faces land in one plane.
-			var off := Vector3(float((pi * 37) % 149) - 74.0, float((pi * 41) % 151) - 75.0, float((pi * 43) % 157) - 78.0) * (nudge / 75.0)
+			var off := _nudge_of(pi)
 			for vi in range(from, to):
 				verts[vi] += off
 		_parts.clear()
@@ -537,6 +537,32 @@ func commit(material: Material) -> ArrayMesh:
 	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
 	mesh.surface_set_material(0, material)
 	return mesh
+
+
+## Another kit's parts, moved by `xf`, with their colours' alpha (the sky they see, for the painted shader) no more
+## than `alpha`. For a model built once and set down in many places.
+## The source's own parts are nudged apart here, in its own frame, just as its commit would (where they're numbered
+## the same and the numbers are small), and it comes in as one part.
+func append_kit(src: MeshKit, xf: Transform3D, alpha := 1.0) -> void:
+	_parts.append(verts.size())
+	var nb := xf.basis.inverse().transposed()
+	var pi := 0
+	var off := Vector3.ZERO
+	for i in src.verts.size():
+		while nudge > 0.0 and src._parts.size() > 1 and pi < src._parts.size() and src._parts[pi] <= i:
+			off = _nudge_of(pi)
+			pi += 1
+		verts.append(xf * (src.verts[i] + off))
+		normals.append((nb * src.normals[i]).normalized())
+		var c := src.colors[i]
+		c.a = minf(c.a, alpha)
+		colors.append(c)
+
+
+## How far part `pi` is nudged: steps of ~0.02 mm on each axis that are different for every two parts of a model
+## (they only repeat after a hundred parts), so no two parts' faces land in one plane.
+static func _nudge_of(pi: int) -> Vector3:
+	return Vector3(float((pi * 37) % 149) - 74.0, float((pi * 41) % 151) - 75.0, float((pi * 43) % 157) - 78.0) * (nudge / 75.0)
 
 
 func is_empty() -> bool:

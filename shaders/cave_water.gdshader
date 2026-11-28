@@ -5,9 +5,9 @@
 shader_type spatial;
 render_mode blend_mix, depth_draw_always, cull_back, diffuse_burley, specular_schlick_ggx, ambient_light_disabled;
 
-uniform vec3 deep_color : source_color = vec3(0.012, 0.03, 0.035);
+uniform vec3 deep_color : source_color = vec3(0.02, 0.055, 0.065);
 uniform vec3 tint : source_color = vec3(0.55, 0.75, 0.78);   // what the bed takes on, seen through the water
-uniform float clarity = 0.5;                                  // metres of water you see the bed through
+uniform float clarity = 1.1;                                  // metres of water you see the bed through
 uniform float drip_density = 0.45;                            // share of the little cells that have a drip falling
 uniform float roof = 3.0;   // metres up to the rock a lake's mirror is assumed to show (when the exact one finds nothing)
 uniform sampler2D depth_tex : hint_depth_texture, filter_nearest;

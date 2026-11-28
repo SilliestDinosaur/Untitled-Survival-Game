@@ -1105,6 +1105,35 @@ static func spray(width: float) -> CPUParticles3D:
 	return p
 
 
+## Water falling from a cave ceiling: pale streaks pouring down `fall` metres over a strip `width` wide.
+static func fall_stream(width: float, fall: float) -> CPUParticles3D:
+	_setup()
+	var p := CPUParticles3D.new()
+	p.mesh = _puff
+	p.amount = 22
+	p.lifetime = sqrt(2.0 * fall / 9.8) * 0.9 + 0.05
+	p.local_coords = false
+	p.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	p.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
+	p.emission_box_extents = Vector3(width * 0.35, 0.05, width * 0.12)
+	p.direction = Vector3.DOWN
+	p.spread = 4.0
+	p.initial_velocity_min = 0.6
+	p.initial_velocity_max = 1.4
+	p.gravity = Vector3(0, -9.8, 0)
+	p.scale_amount_min = 0.35
+	p.scale_amount_max = 0.6
+	var g := Gradient.new()
+	g.set_color(0, Color(0.9, 0.95, 1.0, 0.0))
+	g.set_color(1, Color(0.9, 0.95, 1.0, 0.0))
+	g.add_point(0.15, Color(0.9, 0.95, 1.0, 0.35))
+	g.add_point(0.85, Color(0.9, 0.95, 1.0, 0.25))
+	p.color_ramp = g
+	p.emitting = false
+	p.visibility_range_end = 60.0
+	return p
+
+
 ## Mist: big soft pale puffs drifting slowly along low over the ground (the jungle's damp air).
 static func mist() -> CPUParticles3D:
 	_setup()   # (before _puff is read: it's made there)
