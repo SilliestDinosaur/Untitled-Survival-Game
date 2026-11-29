@@ -44,11 +44,20 @@ func build(list: Array) -> void:
 		_shapes.transform = _frame
 		add_child(_shapes)
 		var kit := MeshKit.new(int(ru.seed))
+		_keep = []
+		if ru.has("basement"):
+			var bfl: Dictionary = ru.basement.flight
+			_keep.append(_flight_rect(bfl, -0.6, int(bfl.steps) * Ruins.RUN + 0.6, 1.6))
 		var chest: Transform3D
 		if ru.kind == "temple":
 			# Mostly an enclosed temple to go into (rooms, a crypt below, a sanctum on the roof); now and then the
 			# open ruin of one (walls round courts, no roof left), or an old temple on its plinth.
 			var pick := rng.randf()
+			# (In a newer world the planner chose, so the basement it dug fits: see Ruins.dig.)
+			match String(ru.get("style", "")):
+				"plinth": pick = 0.0
+				"complex": pick = 0.1
+				"hall": pick = 0.5
 			if pick < 0.08:
 				chest = _temple(kit, ru.size, rng)
 			elif pick < 0.22:
@@ -59,12 +68,24 @@ func build(list: Array) -> void:
 			chest = _fort(kit, ru, rng)
 		else:
 			chest = _watchtower(kit, ru.size, rng)
+		if ru.has("basement"):
+			_basement(kit, ru, i)
 		_chest(kit, chest, i)
 		var mi := MeshInstance3D.new()
 		mi.mesh = kit.commit(_mat)
 		mi.transform = _frame
 		mi.visibility_range_end = SEEN
 		add_child(mi)
+
+
+## Which kind of temple a temple ruin of a newer world is built as ("plinth": an old temple on its plinth; "complex":
+## the open ruin of one; "hall": an enclosed temple to go into), from its seed, in the same shares build() uses. The
+## planner (Ruins.dig) chooses and keeps it in the ruin (an older world's ruins choose as they always did).
+static func temple_style(seed_value: int) -> String:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash([seed_value, "temple style"])
+	var pick := rng.randf()
+	return "plinth" if pick < 0.08 else ("complex" if pick < 0.22 else "hall")
 
 
 ## The stone and the moss of the country it stands in.
@@ -168,8 +189,10 @@ func _rubble(kit: MeshKit, rng: RandomNumberGenerator, center: Vector2, spread: 
 		var p := center + Vector2(cos(a), sin(a)) * d
 		var s := Vector3(rng.randf_range(0.35, 0.8), rng.randf_range(0.25, 0.45), rng.randf_range(0.3, 0.6))
 		var y: float = on_y if not is_nan(on_y) else _gy(p.x, p.y)
-		var b := Basis(Vector3.UP, rng.randf() * TAU) * Basis(Vector3(rng.randf() - 0.5, 0, rng.randf() - 0.5).normalized(), rng.randf_range(0.05, 0.35))
-		_block(kit, s, Transform3D(b, Vector3(p.x, y + s.y * 0.3, p.y)), _shade(rng).darkened(0.05), _mossy * 0.6)
+		var tip := Basis(Vector3.UP, rng.randf() * TAU) * Basis(Vector3(rng.randf() - 0.5, 0, rng.randf() - 0.5).normalized(), rng.randf_range(0.05, 0.35))
+		if _kept(p, 0.5):
+			continue   # (not down a basement's stair)
+		_block(kit, s, Transform3D(tip, Vector3(p.x, y + s.y * 0.3, p.y)), _shade(rng).darkened(0.05), _mossy * 0.6)
 
 
 ## A column standing on `foot` (frame), `height` tall if whole: a base, a slightly swelling shaft in drums, a
@@ -798,6 +821,8 @@ func _fort(kit: MeshKit, ru: Dictionary, rng: RandomNumberGenerator) -> Transfor
 			_rubble(kit, rng, Vector2.ZERO, float(des.span) * 0.7, rng.randi_range(8, 16))
 			if rng.randf() < 0.6:   # a well in the yard
 				var w := Vector2(rng.randf_range(-2.0, 2.0), rng.randf_range(-2.0, 2.0))
+				if _kept(w, 1.3):
+					return res   # (not over the cellar's stair)
 				var g := _gy(w.x, w.y)
 				for kk in 8:
 					var a := TAU * kk / 8.0
@@ -828,6 +853,47 @@ func _tread_at(round_body: bool, s: float, r: float) -> Array:
 
 
 # --- Enclosed temples ---------------------------------------------------------------------------
+
+## Whether an enclosed temple of this floor plan gets a crypt: somewhere for its stair down (two cells in a row the
+## hall's floor joins up, not the courtyard, not the room with the stair up, not just inside the door). The same
+## test _temple_hall makes (before its own random choices), so the basement planner (Ruins.dig) can ask.
+static func hall_has_crypt(plan: Dictionary) -> bool:
+	var nx: int = plan.nx
+	var nz: int = plan.nz
+	var grid: Array = plan.grid
+	var rooms: Array = plan.rooms
+	var open: Dictionary = plan.open
+	var entrance: Vector2i = plan.entrance
+	var court: int = plan.court
+	var occ := func(i: int, j: int) -> int:
+		return 0 if i < 0 or j < 0 or i >= nx or j >= nz else int(grid[j * nx + i])
+	var up_room: int = plan.stair
+	if up_room < 0 or up_room == court:
+		up_room = -1
+		var best := 1
+		for i in rooms.size():
+			var r: Rect2i = rooms[i]
+			if i != court and maxi(r.size.x, r.size.y) >= 2 and r.size.x * r.size.y > best:
+				best = r.size.x * r.size.y
+				up_room = i
+	for j in nz:
+		for i in nx:
+			for d: Vector2i in [Vector2i(0, 1), Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, -1)]:
+				var c := Vector2i(i, j)
+				var n := c + d
+				if n.x < 0 or n.y < 0 or n.x >= nx or n.y >= nz:
+					continue
+				var ga: int = occ.call(c.x, c.y)
+				var gb: int = occ.call(n.x, n.y)
+				if not (ga != 0 and gb != 0 and ((ga >= 2 and ga == gb) or open.has(Ruins._edge(c, n)))):
+					continue
+				if ga == court + 2 or gb == court + 2 or (up_room >= 0 and (ga == up_room + 2 or gb == up_room + 2)):
+					continue
+				if c == entrance or n == entrance:
+					continue
+				return true
+	return false
+
 
 ## A temple you go into, like the old stepped temples swallowed by jungle: a raised stone base with a crypt inside
 ## it, the hall on top (rooms and corridors from the floor plan, every wall standing, roofed over), a stair up to a
@@ -892,10 +958,27 @@ func _temple_hall(kit: MeshKit, ru: Dictionary, rng: RandomNumberGenerator) -> T
 						continue
 					if c == entrance or n == entrance:
 						continue   # (not a hole just inside the door)
-					tries.append([c, d, (0 if d.y == 1 else 1) + rng.randf()])
+					# (Clear of the basement's stair, if there's one: on whichever side of the cell this one can go.)
+					var forced := 0.0
+					if not _keep.is_empty():
+						var clear_sides: Array = []
+						for side: float in [1.0, -1.0]:
+							var along_v := Vector2(d.x, d.y)
+							var across_v := Vector2(-d.y, d.x) * side
+							var st: Vector2 = (at.call(c.x + 0.5, c.y + 0.5) as Vector2) - along_v * (cell * 0.5 - 0.35) + across_v * (cell * 0.5 - 1.0)
+							var fr := Rect2(st - across_v * 0.75, Vector2.ZERO).expand(st + across_v * 0.75 + along_v * (ceili(3.5 / 0.25) * 0.28 + 1.2))
+							if not (_keep[0] as Rect2).intersects(fr):
+								clear_sides.append(side)
+						if clear_sides.is_empty():
+							continue
+						if clear_sides.size() == 1:
+							forced = clear_sides[0]
+					tries.append([c, d, (0 if d.y == 1 else 1) + rng.randf(), forced])
 		tries.sort_custom(func(a: Array, b: Array) -> bool: return float(a[2]) < float(b[2]))
 		if not tries.is_empty():
 			down = [tries[0][0], tries[0][1], 1.0 if rng.randf() < 0.5 else -1.0]
+			if tries[0].size() > 3 and float(tries[0][3]) != 0.0:
+				down[2] = float(tries[0][3])
 	if down.is_empty():
 		crypt = Rect2i()   # nowhere for a stair down: no crypt (the chest stays up in the temple)
 	var c_lo := Vector2.ZERO
@@ -957,6 +1040,15 @@ func _temple_hall(kit: MeshKit, ru: Dictionary, rng: RandomNumberGenerator) -> T
 		var lo := c_lo + Vector2(0.1, 0.1)
 		var hi := c_hi - Vector2(0.1, 0.1)
 		var size := hi - lo
+		# The basement's stair (if any) goes down through the crypt's floor: open over its top steps (a low wall
+		# round the opening: see _basement), and nothing standing in its way.
+		var b_open := Rect2()
+		var b_shaft := Rect2()
+		if ru.has("basement"):
+			var bfl: Dictionary = ru.basement.flight
+			var k_floor := _open_steps(float(bfl.top_y), int(bfl.steps), float(bfl.top_y) - 0.1)
+			b_open = _flight_rect(bfl, -0.02, k_floor * Ruins.RUN + 0.02, 1.5)
+			b_shaft = _flight_rect(bfl, -0.4, int(bfl.steps) * Ruins.RUN + 0.1, 1.5)
 		# Its floor, lined walls and a ceiling of great slabs (the hall's floor), with columns holding it up.
 		for j in range(crypt.position.y, crypt.end.y):
 			for i in range(crypt.position.x, crypt.end.x):
@@ -964,8 +1056,16 @@ func _temple_hall(kit: MeshKit, ru: Dictionary, rng: RandomNumberGenerator) -> T
 				for a in 2:
 					for b in 2:
 						var p: Vector2 = cc + Vector2((a - 0.5) * cell * 0.5, (b - 0.5) * cell * 0.5)
-						_block(kit, Vector3(cell * 0.5 - 0.06, 0.08, cell * 0.5 - 0.06), Transform3D(Basis(Vector3.UP, rng.randf_range(-0.03, 0.03)), Vector3(p.x, low_y + 0.04, p.y)),
-							_stone.darkened(rng.randf_range(0.05, 0.2)), 0.0)
+						var turn := rng.randf_range(-0.03, 0.03)
+						var shade := _stone.darkened(rng.randf_range(0.05, 0.2))
+						var flag := Rect2(p - Vector2(cell * 0.25 - 0.03, cell * 0.25 - 0.03), Vector2(cell * 0.5 - 0.06, cell * 0.5 - 0.06))
+						if b_open.has_area() and flag.intersects(b_open):
+							for pc: Rect2 in _rect_minus(flag, b_open):
+								if pc.size.x > 0.1 and pc.size.y > 0.1:
+									_block(kit, Vector3(pc.size.x, 0.08, pc.size.y), Transform3D(Basis(), Vector3(pc.get_center().x, low_y + 0.04, pc.get_center().y)), shade, 0.0)
+							continue
+						_block(kit, Vector3(cell * 0.5 - 0.06, 0.08, cell * 0.5 - 0.06), Transform3D(Basis(Vector3.UP, turn), Vector3(p.x, low_y + 0.04, p.y)),
+							shade, 0.0)
 				# The ceiling slab over this cell (none over the stair's well).
 				var slab := Rect2(cc - Vector2(cell, cell) * 0.5, Vector2(cell, cell))
 				if well.intersects(slab):
@@ -980,8 +1080,13 @@ func _temple_hall(kit: MeshKit, ru: Dictionary, rng: RandomNumberGenerator) -> T
 					var xf := Transform3D(Basis(), Vector3(cc.x, floor_y - 0.15, cc.y))
 					_block(kit, Vector3(cell + 0.01, 0.3, cell + 0.01), xf, _stone.darkened(0.2), 0.0)
 					_solid(Vector3(cell + 0.01, 0.3, cell + 0.01), xf)
-		# Collider under its floor.
-		_solid(Vector3(size.x, low_y - span.x + 0.5, size.y), Transform3D(Basis(), Vector3((lo.x + hi.x) * 0.5, (low_y + span.x - 0.5) * 0.5, (lo.y + hi.y) * 0.5)))
+		# Collider under its floor (round the basement's stair shaft, if there's one).
+		var under: Array = [Rect2(lo, size)]
+		if b_shaft.has_area():
+			under = _rect_minus(Rect2(lo, size), b_shaft)
+		for pc: Rect2 in under:
+			if pc.size.x > 0.05 and pc.size.y > 0.05:
+				_solid(Vector3(pc.size.x, low_y - span.x + 0.5, pc.size.y), Transform3D(Basis(), Vector3(pc.get_center().x, (low_y + span.x - 0.5) * 0.5, pc.get_center().y)))
 		# Coursed walls lining it.
 		var old_wear_thick := thick
 		for e: Array in [[lo, Vector2(hi.x, lo.y)], [Vector2(hi.x, lo.y), hi], [hi, Vector2(lo.x, hi.y)], [Vector2(lo.x, hi.y), lo]]:
@@ -991,7 +1096,7 @@ func _temple_hall(kit: MeshKit, ru: Dictionary, rng: RandomNumberGenerator) -> T
 		for j in range(crypt.position.y + 1, crypt.end.y):
 			for i in range(crypt.position.x + 1, crypt.end.x):
 				var p: Vector2 = at.call(i, j)
-				if well.grow(0.7).has_point(p) or _near_flight(flight, p, steps * run, 0.9):
+				if well.grow(0.7).has_point(p) or _near_flight(flight, p, steps * run, 0.9) or _kept(p, 0.6):
 					continue
 				_crypt_pier(kit, rng, Vector3(p.x, low_y + 0.08, p.y), floor_y - 0.3 - low_y - 0.08)
 		# The stair down.
@@ -1048,13 +1153,13 @@ func _temple_hall(kit: MeshKit, ru: Dictionary, rng: RandomNumberGenerator) -> T
 			spots.append(Vector2(lerpf(lo.x + 1.0, hi.x - 1.0, t), hi.y - 0.75))
 		var placed := 0
 		for sp: Vector2 in spots:
-			if placed >= 3 or rng.randf() < 0.5 or well.grow(1.0).has_point(sp) or sp.distance_to(back) < 2.4 or _near_flight(flight, sp, steps * run, 1.3):
+			if placed >= 3 or rng.randf() < 0.5 or well.grow(1.0).has_point(sp) or sp.distance_to(back) < 2.4 or _near_flight(flight, sp, steps * run, 1.3) or _kept(sp, 1.2):
 				continue
 			placed += 1
 			_sarcophagus(kit, rng, Vector3(sp.x, low_y + 0.08, sp.y), 0.0)
 		for k in rng.randi_range(2, 5):
 			var p := Vector2(rng.randf_range(lo.x + 0.5, hi.x - 0.5), rng.randf_range(lo.y + 0.5, hi.y - 0.5))
-			if well.grow(1.0).has_point(p) or _near_flight(flight, p, steps * run, 1.0) or p.distance_to(back) < 1.8:
+			if well.grow(1.0).has_point(p) or _near_flight(flight, p, steps * run, 1.0) or p.distance_to(back) < 1.8 or _kept(p, 0.5):
 				continue
 			_urn(kit, rng, Vector3(p.x, low_y + 0.08, p.y))
 		_rubble(kit, rng, (lo + hi) * 0.5, minf(size.x, size.y) * 0.4, rng.randi_range(3, 6), low_y + 0.08)
@@ -1429,6 +1534,7 @@ func _watchtower(kit: MeshKit, dims: Vector2, rng: RandomNumberGenerator, c := V
 	var height := dims.y
 	var round_body := rng.randf() < 0.6 if shape < 0 else shape == 1
 	var o3 := Vector3(c.x, 0, c.y)
+	var glow := MeshKit.new(hash([c, dims]))
 	var span := _ground_span(R + 1.6, R + 1.6, c)
 	var foot := span.x - 0.6
 	var base := span.y + 0.3                       # the floor inside
@@ -1612,6 +1718,13 @@ func _watchtower(kit: MeshKit, dims: Vector2, rng: RandomNumberGenerator, c := V
 			_block(kit, Vector3(1.0, y - bottom, run + 0.04), xf, _shade(rng), 0.0)
 			_solid(Vector3(1.0, y - bottom, run + 0.04), xf)
 			end_s = sk
+		# What each floor was for (its own random numbers: the tower's shape doesn't change for them), and which (if
+		# any) has partly fallen in.
+		var irng := RandomNumberGenerator.new()
+		irng.seed = hash([o3, dims, base, "rooms"])
+		var collapsed := -1.0
+		if floors.size() >= 2 and irng.randf() < 0.35:
+			collapsed = floors[irng.randi() % (floors.size() - 1)]   # (never the one under the lookout)
 		# The floors: a middle part inside the stair's ring, and boards over the ring itself except where the stair
 		# comes up through (or would bump your head).
 		var r_in := Ri - 1.0
@@ -1623,14 +1736,29 @@ func _watchtower(kit: MeshKit, dims: Vector2, rng: RandomNumberGenerator, c := V
 			var is_top: bool = y == top
 			_dim = 1.0 if is_top else 0.8
 			var mat := _stone.lightened(0.02) if is_top else wood
-			kit.add_primitive(MeshKit.cylinder(r_in + 0.02, r_in + 0.02, 0.2, 18), Transform3D(Basis(), o3 + Vector3(0, y - 0.1, 0)), Color(mat, _dim), 0.0, 0.05)
-			var disc := CollisionShape3D.new()
-			var cyl := CylinderShape3D.new()
-			cyl.radius = r_in
-			cyl.height = 0.2
-			disc.shape = cyl
-			disc.position = o3 + Vector3(0, y - 0.1, 0)
-			_shapes.add_child(disc)
+			if y == collapsed:
+				# Fallen in: only ragged board ends left round the edge of the hole (one hanging down into it).
+				var n := maxi(10, roundi(TAU * r_in / 0.32))
+				for i in n:
+					if irng.randf() < 0.25:
+						continue
+					var a := TAU * (i + 0.5) / n
+					var ln := irng.randf_range(0.15, 0.75)
+					var dir := Vector3(cos(a), 0, sin(a))
+					var mid := o3 + dir * (r_in - ln * 0.5 + 0.02) + Vector3(0, y - 0.1, 0)
+					var hang := irng.randf() < 0.12
+					var bb := Basis(Vector3.UP, -a) * (Basis(Vector3.BACK, -0.9) if hang else Basis())
+					var at_p := mid if not hang else o3 + dir * (r_in - 0.3) + Vector3(0, y - 0.45, 0)
+					_block(kit, Vector3(ln if not hang else 0.8, 0.07, 0.28), Transform3D(bb, at_p), wood.darkened(irng.randf_range(0.0, 0.2)))
+			else:
+				kit.add_primitive(MeshKit.cylinder(r_in + 0.02, r_in + 0.02, 0.2, 18), Transform3D(Basis(), o3 + Vector3(0, y - 0.1, 0)), Color(mat, _dim), 0.0, 0.05)
+				var disc := CollisionShape3D.new()
+				var cyl := CylinderShape3D.new()
+				cyl.radius = r_in
+				cyl.height = 0.2
+				disc.shape = cyl
+				disc.position = o3 + Vector3(0, y - 0.1, 0)
+				_shapes.add_child(disc)
 			if not round_body:   # the square room's corners, outside the stair's ring
 				for cx in [-1.0, 1.0]:
 					for cz in [-1.0, 1.0]:
@@ -1651,6 +1779,36 @@ func _watchtower(kit: MeshKit, dims: Vector2, rng: RandomNumberGenerator, c := V
 				var xf := Transform3D(Basis(Vector3.UP, -atan2(out.y, out.x)), o3 + Vector3(p2.x, y - 0.1, p2.y))
 				_block(kit, Vector3(1.04, 0.2, perim / slots + 0.05), xf, mat.darkened(rng.randf_range(0.0, 0.08)), _mossy * 0.5 if is_top else 0.0)
 				_solid(Vector3(1.04, 0.2, perim / slots + 0.05), xf)
+		# The rooms: the ground floor a store or the guard's, those above whatever they were for; under a floor that's
+		# fallen in, its boards and stones heaped in the middle.
+		var rd := r_in - 0.08
+		var kinds := ["guard", "barracks", "armory", "store", "kitchen"]
+		for i in range(kinds.size() - 1, 0, -1):
+			var j := irng.randi() % (i + 1)
+			var t: String = kinds[i]
+			kinds[i] = kinds[j]
+			kinds[j] = t
+		var rooms: Array = [base] + floors
+		for ri in rooms.size():
+			var y: float = rooms[ri]
+			if y == collapsed:
+				continue
+			_dim = 0.62
+			var taken: Array = []
+			if ri + 1 < rooms.size() and float(rooms[ri + 1]) == collapsed:
+				_rubble(kit, irng, c, rd * 0.45, 4, y)
+				for k in 4:
+					var a := irng.randf() * TAU
+					var pb := Basis(Vector3.UP, a) * Basis(Vector3.FORWARD, irng.randf_range(-0.25, 0.25))
+					_block(kit, Vector3(irng.randf_range(0.8, 1.4), 0.07, 0.28), Transform3D(pb, o3 + Vector3(cos(a), 0, sin(a)) * irng.randf_range(0.0, rd * 0.4) + Vector3(0, y + 0.12 + k * 0.05, 0)), wood.darkened(irng.randf_range(0.05, 0.25)))
+				taken.append([Vector2.ZERO, rd * 0.55])
+			var kind: String = (["store", "guard", "armory"][irng.randi() % 3]) if ri == 0 else kinds[(ri - 1) % kinds.size()]
+			if ri == 0 or taken.is_empty():
+				_tower_room(kit, glow, kind, o3, rd, y, irng, taken)
+			else:   # (round the heap: just what fits)
+				for k in 3:
+					_place_on_floor(kit, glow, taken, ["crate", "barrel", "sack"][k], o3, rd, [0.4, 0.32, 0.25][k], y, irng,
+						[Vector3(0.66, 0.62, 0.66), Vector3(0.56, 0.9, 0.56), Vector3.ZERO][k])
 		_dim = 1.0
 	# --- The top: corbels round the outside carrying a parapet a little wider than the tower, merlons along it.
 	var bite_hit := func(a: float) -> bool: return absf(angle_difference(a, bite_a)) < bite_w * 0.9
@@ -1703,7 +1861,818 @@ func _watchtower(kit: MeshKit, dims: Vector2, rng: RandomNumberGenerator, c := V
 	var chest_a := ea + PI
 	var cr := minf(Ri - 1.4, 0.9) if with_stair else 0.0
 	var cy := top if with_stair else base
+	# Now and then a signal beacon on the lookout, across from the chest (in some its embers are still glowing).
+	if with_stair:
+		var brng := RandomNumberGenerator.new()
+		brng.seed = hash([o3, dims, base, "beacon"])
+		var room := Ri - 1.08
+		if brng.randf() < 0.55 and room - 0.5 > 0.25:
+			var bp := o3 + Vector3(cos(chest_a + PI), 0, sin(chest_a + PI)) * minf(room - 0.5, 0.6) + Vector3(0, top, 0)
+			var lit := brng.randf() < 0.5
+			_dim = 1.0
+			_prop(kit, glow if lit else null, "beacon", Transform3D(Basis(Vector3.UP, brng.randf() * TAU), bp))
+			_solid(Vector3(0.8, 1.25, 0.8), Transform3D(Basis(), bp + Vector3(0, 0.62, 0)))
+			if lit:
+				var light := OmniLight3D.new()
+				light.light_color = Color(1.0, 0.6, 0.3)
+				light.light_energy = 1.2
+				light.omni_range = 7.0
+				light.shadow_enabled = false
+				light.distance_fade_enabled = true
+				light.distance_fade_begin = 120.0
+				light.distance_fade_length = 30.0
+				light.position = _frame * (bp + Vector3(0, 1.4, 0))
+				add_child(light)
+	_commit_glow(glow)
 	return Transform3D(Basis(Vector3.UP, -chest_a + PI * 0.5), o3 + Vector3(cos(chest_a), 0, sin(chest_a)) * maxf(cr, 0.0) + Vector3(0, cy, 0))
+
+
+# --- Furnishings: tower rooms, cellars ----------------------------------------------------------
+
+var _prefabs := {}   ## kind -> [MeshKit, MeshKit of its glowing parts], built once (see _prop)
+const WOOD := Color(0.4, 0.29, 0.19)
+const IRON := Color(0.27, 0.26, 0.27)
+const CANVAS := Color(0.6, 0.54, 0.42)
+
+
+## A piece of furniture or kit, standing on its origin and facing +z: the decor models (table, chair, bench, crate,
+## barrel, shelf, brazier) and a few of the ruins' own.
+func _prefab(kind: String) -> Array:
+	if not _prefabs.has(kind):
+		var k := MeshKit.new(hash(kind))
+		var g := MeshKit.new(hash(kind) + 1)
+		var r := RandomNumberGenerator.new()
+		r.seed = hash([kind, "ruin prefab"])
+		match kind:
+			"rack": _rack_model(k, r)
+			"shield": _shield_model(k, r)
+			"bedroll": _bedroll_model(k, r)
+			"sack": _sack_model(k, r)
+			"hearth": _hearth_model(k, g, r)
+			"beacon": _beacon_model(k, g, r)
+			"dice": _dice_model(k, r)
+			"firewood": _firewood_model(k, r)
+			"cell": _cell_model(k, r)
+			"chains": _chains_model(k, r)
+			"wine_rack": _wine_rack_model(k, r)
+			_: DecorModels.build(kind, k, g, r)
+		_prefabs[kind] = [k, g]
+	return _prefabs[kind]
+
+
+## A prop set down at `xf` (the frame), as dim as the place it's in (_dim); its glowing parts into `glow`.
+func _prop(kit: MeshKit, glow: MeshKit, kind: String, xf: Transform3D) -> void:
+	var pf := _prefab(kind)
+	kit.append_kit(pf[0], xf, _dim)
+	if glow and not (pf[1] as MeshKit).is_empty():
+		glow.append_kit(pf[1], xf)
+
+
+## A weapon rack: a foot board, two uprights and a notched bar, spears and a halberd standing in it.
+static func _rack_model(k: MeshKit, rng: RandomNumberGenerator) -> void:
+	k.add_primitive(StructureModels._box(Vector3(1.1, 0.08, 0.3)), Transform3D(Basis(), Vector3(0, 0.04, 0)), WOOD.darkened(0.15), 0.0, 0.05)
+	for sx in [-1.0, 1.0]:
+		k.add_primitive(StructureModels._box(Vector3(0.07, 1.3, 0.07)), Transform3D(Basis(), Vector3(sx * 0.5, 0.69, -0.08)), WOOD.darkened(0.08), 0.0, 0.04)
+	k.add_primitive(StructureModels._box(Vector3(1.12, 0.07, 0.1)), Transform3D(Basis(), Vector3(0, 1.2, -0.06)), WOOD, 0.0, 0.04)
+	for i in 4:
+		var x := -0.36 + i * 0.24
+		var lean := Vector3(rng.randf_range(-0.03, 0.03), 0, 0.04)
+		var foot := Vector3(x, 0.09, 0.06)
+		var top := foot + Vector3(0, 1.9, 0) + lean * 6.0 + Vector3(0, 0, -0.18)
+		k.loft([foot, top], [0.018, 0.016], 5, WOOD.lightened(0.1))
+		if i == 2:   # a halberd: an axe blade and a spike
+			k.add_primitive(StructureModels._box(Vector3(0.02, 0.22, 0.16)), Transform3D(Basis(), top + Vector3(0, -0.12, 0.07)), IRON.lightened(0.15), 0.0, 0.03)
+		k.loft([top, top + (top - foot).normalized() * 0.2], [0.03, 0.002], 4, IRON.lightened(0.2))
+
+
+## A round shield: planks behind a painted face, an iron rim and boss. Faces +z, its foot on the ground (leaning
+## back a little on whatever's behind it).
+static func _shield_model(k: MeshKit, rng: RandomNumberGenerator) -> void:
+	var b := Basis(Vector3.RIGHT, -0.25)
+	var c := Vector3(0, 0.36, -0.06)
+	var face: Color = [Color(0.6, 0.2, 0.16), Color(0.24, 0.34, 0.52), Color(0.72, 0.6, 0.3)][rng.randi() % 3]
+	k.add_primitive(MeshKit.cylinder(0.36, 0.36, 0.035, 18), Transform3D(b * Basis(Vector3.RIGHT, PI * 0.5), c), WOOD, 0.0, 0.05,
+		null, func(p: Vector3) -> Color: return face if (p - c).dot(b * Vector3(0, 0, 1)) > 0.0 and fposmod(atan2(p.y - c.y, p.x) * 2.0 / PI, 1.0) < 0.5 else face.darkened(0.25))
+	k.add_primitive(MeshKit.cylinder(0.375, 0.375, 0.03, 18, false), Transform3D(b * Basis(Vector3.RIGHT, PI * 0.5), c), IRON, 0.0, 0.02)
+	k.add_primitive(MeshKit.sphere(0.07, 10, 6), Transform3D(b.scaled(Vector3(1, 1, 0.6)), c + b * Vector3(0, 0, 0.03)), IRON.lightened(0.2), 0.0, 0.02)
+
+
+## A bedroll laid out along z: a blanket over a straw pad, a rolled cloak for a pillow at the head (-z).
+static func _bedroll_model(k: MeshKit, rng: RandomNumberGenerator) -> void:
+	var cloth: Color = [Color(0.45, 0.28, 0.22), Color(0.36, 0.4, 0.3), Color(0.42, 0.38, 0.32)][rng.randi() % 3]
+	k.add_primitive(StructureModels._box(Vector3(0.66, 0.06, 1.7)), Transform3D(Basis(), Vector3(0, 0.03, 0)), Color(0.66, 0.58, 0.38), 0.03, 0.08)
+	k.add_primitive(StructureModels._box(Vector3(0.7, 0.05, 1.15)), Transform3D(Basis(Vector3.FORWARD, 0.02), Vector3(0.01, 0.075, 0.25)), cloth, 0.04, 0.08)
+	k.add_primitive(MeshKit.cylinder(0.1, 0.1, 0.58, 10), Transform3D(Basis(Vector3.FORWARD, PI * 0.5), Vector3(0, 0.12, -0.68)), cloth.lightened(0.12), 0.03, 0.06)
+
+
+static func _sack_model(k: MeshKit, rng: RandomNumberGenerator) -> void:
+	k.add_primitive(MeshKit.sphere(0.24, 10, 7), Transform3D(Basis.from_scale(Vector3(1.0, 1.15, 0.85)), Vector3(0, 0.26, 0)), CANVAS, 0.12, 0.08)
+	k.loft([Vector3(0, 0.5, 0), Vector3(0, 0.6, 0)], [0.08, 0.05], 7, CANVAS.darkened(0.2))
+	k.add_primitive(MeshKit.cylinder(0.06, 0.06, 0.03, 8), Transform3D(Basis(), Vector3(0, 0.52, 0)), Color(0.5, 0.4, 0.26), 0.0, 0.0)
+
+
+## A hearth in the middle of the floor: a ring of stones round cold ashes, a log or two charred in it, a tripod with
+## a blackened cauldron hanging over it.
+static func _hearth_model(k: MeshKit, _g: MeshKit, rng: RandomNumberGenerator) -> void:
+	var stone := Color(0.5, 0.48, 0.45)
+	for i in 10:
+		var a := TAU * i / 10.0
+		k.add_primitive(MeshKit.sphere(0.13, 6, 4), Transform3D(Basis(Vector3.UP, a).scaled(Vector3(1.2, 0.7, 1.0)), Vector3(cos(a) * 0.46, 0.05, sin(a) * 0.46)), stone.lightened(rng.randf_range(-0.08, 0.08)), 0.2, 0.04)
+	k.add_primitive(MeshKit.cylinder(0.38, 0.4, 0.04, 12), Transform3D(Basis(), Vector3(0, 0.02, 0)), Color(0.3, 0.29, 0.28), 0.0, 0.06)
+	for s in [-1.0, 1.0]:
+		k.loft([Vector3(-0.28, 0.08, s * 0.07), Vector3(0.28, 0.09, -s * 0.05)], [0.055, 0.045], 6, Color(0.1, 0.09, 0.08))
+	var apex := Vector3(0, 1.1, 0)
+	for i in 3:
+		var a := TAU * i / 3.0 + 0.5
+		k.loft([Vector3(cos(a) * 0.6, 0, sin(a) * 0.6), apex + Vector3(cos(a), 0.6, sin(a)) * 0.1], [0.026, 0.02], 5, WOOD.darkened(0.15))
+	k.loft([apex, apex - Vector3(0, 0.4, 0)], [0.008, 0.008], 4, IRON)
+	var pot := apex - Vector3(0, 0.64, 0)
+	k.loft([pot - Vector3(0, 0.13, 0), pot - Vector3(0, 0.04, 0), pot + Vector3(0, 0.11, 0)], [0.11, 0.17, 0.15], 12, Color(0.15, 0.14, 0.14), Callable(), Callable(), true, false)
+	k.loft([pot + Vector3(-0.15, 0.11, 0), pot + Vector3(0, 0.24, 0), pot + Vector3(0.15, 0.11, 0)], [0.007, 0.007, 0.007], 4, IRON)
+
+
+## A signal beacon: an iron fire basket on three legs, heaped with logs, the embers still glowing.
+static func _beacon_model(k: MeshKit, g: MeshKit, rng: RandomNumberGenerator) -> void:
+	for i in 3:
+		var a := TAU * i / 3.0
+		k.loft([Vector3(cos(a) * 0.5, 0, sin(a) * 0.5), Vector3(cos(a) * 0.3, 0.8, sin(a) * 0.3)], [0.03, 0.025], 5, IRON)
+	for i in 8:   # the basket's staves
+		var a := TAU * i / 8.0
+		k.loft([Vector3(cos(a) * 0.3, 0.78, sin(a) * 0.3), Vector3(cos(a) * 0.48, 1.25, sin(a) * 0.48)], [0.018, 0.018], 4, IRON)
+	k.add_primitive(MeshKit.cylinder(0.49, 0.49, 0.04, 16, false), Transform3D(Basis(), Vector3(0, 1.23, 0)), IRON, 0.0, 0.02)
+	k.add_primitive(MeshKit.cylinder(0.31, 0.31, 0.04, 12), Transform3D(Basis(), Vector3(0, 0.8, 0)), IRON, 0.0, 0.02)
+	for i in 6:
+		var a := rng.randf() * TAU
+		var p := Vector3(cos(a) * 0.15, 1.0 + i * 0.03, sin(a) * 0.15)
+		k.loft([p - Vector3(cos(a + 1.3), 0, sin(a + 1.3)) * 0.3, p + Vector3(cos(a + 1.3), 0.05, sin(a + 1.3)) * 0.3], [0.05, 0.045], 6, Color(0.14, 0.11, 0.09))
+	for i in 7:
+		var a := TAU * i / 7.0
+		g.add_primitive(MeshKit.sphere(0.08, 6, 4), Transform3D(Basis(), Vector3(cos(a) * 0.17, 1.06, sin(a) * 0.17)), Color(1.0, 0.5, 0.16), 0.2, 0.1)
+	g.add_primitive(MeshKit.sphere(0.14, 7, 5), Transform3D(Basis(), Vector3(0, 1.12, 0)), Color(1.0, 0.7, 0.3), 0.2, 0.1)
+
+
+## A game left on a table: two dice and a few coins.
+static func _dice_model(k: MeshKit, rng: RandomNumberGenerator) -> void:
+	for i in 2:
+		k.add_primitive(StructureModels._box(Vector3(0.035, 0.035, 0.035)), Transform3D(Basis(Vector3.UP, rng.randf() * TAU), Vector3(i * 0.07, 0.0175, i * 0.03)), Color(0.92, 0.88, 0.8), 0.0, 0.0)
+	for i in 4:
+		k.add_primitive(MeshKit.cylinder(0.022, 0.022, 0.008, 10), Transform3D(Basis(), Vector3(-0.1 + rng.randf_range(-0.04, 0.04), 0.004 + i * 0.008, 0.06)), Color(0.82, 0.66, 0.3), 0.0, 0.0)
+
+
+## A stack of split firewood.
+static func _firewood_model(k: MeshKit, rng: RandomNumberGenerator) -> void:
+	for row in 3:
+		for i in 4 - row:
+			var x := (i - (3 - row) * 0.5) * 0.15
+			k.loft([Vector3(x, 0.07 + row * 0.13, -0.32), Vector3(x + rng.randf_range(-0.02, 0.02), 0.07 + row * 0.13, 0.32)], [0.065, 0.06], 6, WOOD.lightened(rng.randf_range(-0.05, 0.1)),
+				func(_t: float, a: float) -> Color: return Color(0.7, 0.58, 0.4) if fposmod(a, TAU) < 1.2 else WOOD)
+
+
+## A prison cell's front along x (2.4 wide, 2.4 tall), facing +z: iron bars between a top and a bottom rail, and a
+## barred door hanging open on its hinges.
+static func _cell_model(k: MeshKit, _rng: RandomNumberGenerator) -> void:
+	for y in [0.06, 2.3]:
+		k.add_primitive(StructureModels._box(Vector3(2.4, 0.08, 0.08)), Transform3D(Basis(), Vector3(0, y, 0)), IRON, 0.0, 0.03)
+	for i in 13:
+		var x := -1.15 + i * (2.3 / 12.0)
+		if x > 0.25 and x < 1.0:
+			continue   # the doorway
+		k.add_primitive(MeshKit.cylinder(0.018, 0.018, 2.24, 6), Transform3D(Basis(), Vector3(x, 1.18, 0)), IRON, 0.0, 0.02)
+	k.add_primitive(StructureModels._box(Vector3(2.4, 0.05, 0.06)), Transform3D(Basis(), Vector3(0, 1.2, 0)), IRON, 0.0, 0.02)
+	# The door, swung open out into the room.
+	var hinge := Vector3(0.25, 0, 0)
+	var db := Basis(Vector3.UP, -1.1)
+	for y in [0.12, 1.1, 2.0]:
+		k.add_primitive(StructureModels._box(Vector3(0.72, 0.05, 0.05)), Transform3D(db, hinge + db * Vector3(0.36, y, 0)), IRON, 0.0, 0.02)
+	for i in 5:
+		k.add_primitive(MeshKit.cylinder(0.016, 0.016, 2.0, 6), Transform3D(db, hinge + db * Vector3(0.05 + i * 0.155, 1.07, 0)), IRON, 0.0, 0.02)
+
+
+## Shackles hanging on chains from a ring in the wall (the wall behind, at -z).
+static func _chains_model(k: MeshKit, _rng: RandomNumberGenerator) -> void:
+	for sx in [-1.0, 1.0]:
+		var top := Vector3(sx * 0.3, 1.75, 0.03)
+		k.add_primitive(MeshKit.cylinder(0.04, 0.04, 0.03, 8), Transform3D(Basis(Vector3.RIGHT, PI * 0.5), top), IRON, 0.0, 0.02)
+		for i in 7:
+			var y := top.y - 0.06 - i * 0.075
+			var b := Basis(Vector3.UP, PI * 0.5 * (i % 2))
+			k.add_primitive(MeshKit.cylinder(0.022, 0.022, 0.07, 6, false), Transform3D(b * Basis(Vector3.RIGHT, PI * 0.5), Vector3(top.x, y, 0.05)), IRON, 0.0, 0.02)
+		k.add_primitive(MeshKit.cylinder(0.055, 0.055, 0.04, 10, false), Transform3D(Basis(), Vector3(top.x, top.y - 0.62, 0.06)), IRON.lightened(0.1), 0.0, 0.02)
+
+
+## A rack of casks on their sides, three wide and two high, on timber cradles (against a wall at -z).
+static func _wine_rack_model(k: MeshKit, rng: RandomNumberGenerator) -> void:
+	for sx in [-1.0, 1.0]:
+		k.add_primitive(StructureModels._box(Vector3(0.08, 1.2, 0.5)), Transform3D(Basis(), Vector3(sx * 0.98, 0.6, 0)), WOOD.darkened(0.15), 0.0, 0.04)
+	for y in [0.05, 0.62]:
+		k.add_primitive(StructureModels._box(Vector3(1.9, 0.06, 0.5)), Transform3D(Basis(), Vector3(0, y, 0)), WOOD.darkened(0.1), 0.0, 0.04)
+	for row in 2:
+		for i in 3:
+			var c := Vector3((i - 1) * 0.6, 0.33 + row * 0.57, 0)
+			var staves := func(_t: float, a: float) -> Color: return WOOD.lightened(0.06) if int(floor(a / TAU * 12.0)) % 2 == 0 else WOOD.darkened(0.04)
+			k.loft([c - Vector3(0, 0, 0.24), c, c + Vector3(0, 0, 0.24)], [0.22, 0.26, 0.22], 12, WOOD, staves, Callable(), true, true)
+			for z in [-0.14, 0.14]:
+				k.add_primitive(MeshKit.cylinder(0.255, 0.255, 0.03, 12, false), Transform3D(Basis(Vector3.RIGHT, PI * 0.5), c + Vector3(0, 0, z)), IRON, 0.0, 0.02)
+			k.add_primitive(MeshKit.cylinder(0.2, 0.2, 0.02, 12), Transform3D(Basis(Vector3.RIGHT, PI * 0.5), c + Vector3(0, 0, 0.245)), WOOD.darkened(0.2), 0.0, 0.03)
+
+
+## Things set out on a round floor (radius `rd` round `o`, at height y) without bumping into each other: tries a
+## few spots for each and keeps the first that's clear. Returns false if it found no room.
+func _place_on_floor(kit: MeshKit, glow: MeshKit, taken: Array, kind: String, o: Vector3, rd: float, foot_r: float, y: float,
+		rng: RandomNumberGenerator, solid: Vector3, toward_middle := false, at_d := -1.0) -> bool:
+	for attempt in 14:
+		var a := rng.randf() * TAU
+		var d: float = at_d if at_d >= 0.0 else rng.randf_range(0.0, maxf(rd - foot_r, 0.0))
+		if d + foot_r > rd:
+			continue
+		var p := Vector2(cos(a), sin(a)) * d
+		var clear := true
+		for t: Array in taken:
+			if (t[0] as Vector2).distance_to(p) < float(t[1]) + foot_r:
+				clear = false
+				break
+		if not clear:
+			continue
+		taken.append([p, foot_r])
+		var yaw := (-a - PI * 0.5) if toward_middle else rng.randf() * TAU
+		var xf := Transform3D(Basis(Vector3.UP, yaw), o + Vector3(p.x, y, p.y))
+		_prop(kit, glow, kind, xf)
+		if solid != Vector3.ZERO:
+			_solid(solid, Transform3D(xf.basis, xf.origin + Vector3(0, solid.y * 0.5, 0)))
+		return true
+	return false
+
+
+## A tower room: what's in it, by what it was for. Set out on its floor (radius rd round o3, at y) clear of `taken`.
+func _tower_room(kit: MeshKit, glow: MeshKit, kind: String, o3: Vector3, rd: float, y: float, rng: RandomNumberGenerator, taken: Array) -> void:
+	var small := rd < 1.45
+	match kind:
+		"guard":   # a table in the middle, stools round it, a game left on it
+			var tb := Basis(Vector3.UP, rng.randf() * TAU)
+			var s := 0.75 if small else 1.0
+			var txf := Transform3D(tb.scaled(Vector3(s, 1.0, s)), o3 + Vector3(0, y, 0))
+			_prop(kit, glow, "table", txf)
+			_solid(Vector3(1.3 * s, 0.8, 0.85 * s), Transform3D(tb, o3 + Vector3(0, y + 0.4, 0)))
+			_prop(kit, glow, "dice", Transform3D(tb, o3 + Vector3(0, y + 0.792, 0)) * Transform3D(Basis(), Vector3(-0.15 * s, 0, -0.1)))
+			taken.append([Vector2.ZERO, 0.8 * s])
+			for side in [-1.0, 1.0]:
+				var cp: Vector3 = tb * Vector3(0, 0, side * 0.62 * s)
+				if Vector2(cp.x, cp.z).length() + 0.25 <= rd:
+					_prop(kit, glow, "chair", Transform3D(tb * Basis(Vector3.UP, PI if side > 0 else 0.0), o3 + cp + Vector3(0, y, 0)))
+			_place_on_floor(kit, glow, taken, "barrel", o3, rd, 0.32, y, rng, Vector3(0.56, 0.9, 0.56))
+		"barracks":   # bedrolls side by side, a crate at their foot
+			var b := Basis(Vector3.UP, rng.randf() * TAU)
+			var n := 1 if small else 2
+			for i in n:
+				var off := (i - (n - 1) * 0.5) * 0.85
+				var p: Vector3 = b * Vector3(off, 0, 0)
+				_prop(kit, glow, "bedroll", Transform3D(b, o3 + p + Vector3(0, y, 0)))
+			taken.append([Vector2.ZERO, 0.9 if small else 1.2])
+			_place_on_floor(kit, glow, taken, "crate", o3, rd, 0.4, y, rng, Vector3(0.66, 0.62, 0.66))
+			_place_on_floor(kit, glow, taken, "sack", o3, rd, 0.25, y, rng, Vector3.ZERO)
+		"armory":   # a rack of spears, shields leaning, crates
+			var a := rng.randf() * TAU
+			var rp := Vector2(cos(a), sin(a)) * maxf(rd - 0.35, 0.0)
+			var rb := Basis(Vector3.UP, -a - PI * 0.5)
+			_prop(kit, glow, "rack", Transform3D(rb, o3 + Vector3(rp.x, y, rp.y)))
+			_solid(Vector3(1.1, 1.3, 0.3), Transform3D(rb, o3 + Vector3(rp.x, y + 0.65, rp.y)))
+			taken.append([rp, 0.6])
+			for i in 2:
+				_place_on_floor(kit, glow, taken, "shield", o3, rd, 0.3, y, rng, Vector3.ZERO, true)
+			_place_on_floor(kit, glow, taken, "crate", o3, rd, 0.4, y, rng, Vector3(0.66, 0.62, 0.66))
+		"store":   # crates (one on another), barrels, sacks
+			var placed := _place_on_floor(kit, glow, taken, "crate", o3, rd, 0.4, y, rng, Vector3(0.66, 0.62, 0.66))
+			if placed and rng.randf() < 0.6:
+				var last: Array = taken[taken.size() - 1]
+				_prop(kit, glow, "crate", Transform3D(Basis(Vector3.UP, rng.randf() * TAU), o3 + Vector3((last[0] as Vector2).x, y + 0.625, (last[0] as Vector2).y)))
+			for i in 2:
+				_place_on_floor(kit, glow, taken, "barrel", o3, rd, 0.32, y, rng, Vector3(0.56, 0.9, 0.56))
+			for i in 3:
+				_place_on_floor(kit, glow, taken, "sack", o3, rd, 0.25, y, rng, Vector3.ZERO)
+		"kitchen":   # the hearth in the middle, firewood, a bench with pots
+			_prop(kit, glow, "hearth", Transform3D(Basis(Vector3.UP, rng.randf() * TAU), o3 + Vector3(0, y, 0)))
+			taken.append([Vector2.ZERO, 0.68])
+			_place_on_floor(kit, glow, taken, "firewood", o3, rd, 0.36, y, rng, Vector3.ZERO, true)
+			_place_on_floor(kit, glow, taken, "barrel", o3, rd, 0.32, y, rng, Vector3(0.56, 0.9, 0.56))
+			_place_on_floor(kit, glow, taken, "sack", o3, rd, 0.25, y, rng, Vector3.ZERO)
+
+
+## Glowing parts (embers, coals) drawn bright whatever the light, if there are any.
+func _commit_glow(glow: MeshKit) -> void:
+	if glow.is_empty():
+		return
+	var gmat := StandardMaterial3D.new()
+	gmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	gmat.vertex_color_use_as_albedo = true
+	var gmi := MeshInstance3D.new()
+	gmi.mesh = glow.commit(gmat)
+	gmi.transform = _frame
+	gmi.visibility_range_end = SEEN
+	add_child(gmi)
+
+
+# --- Basements (see Ruins.dig) -------------------------------------------------------------------
+
+var _keep: Array = []   ## Rect2s (frame xz) kept clear above ground: where a basement's stair goes down
+
+
+## Whether p (frame xz) is in a patch kept clear (grown by `margin`).
+func _kept(p: Vector2, margin := 0.0) -> bool:
+	for r: Rect2 in _keep:
+		if r.grow(margin).has_point(p):
+			return true
+	return false
+
+
+## A stretch of a basement's stair (frame xz): from `from` to `to` metres down it from its top, `half_w` to each side.
+static func _flight_rect(fl: Dictionary, from: float, to: float, half_w: float) -> Rect2:
+	var t: Vector2 = fl.top
+	var d: Vector2 = fl.dir
+	var ac := Vector2(-d.y, d.x)
+	var r := Rect2(t + d * from + ac * half_w, Vector2.ZERO)
+	for p: Vector2 in [t + d * from - ac * half_w, t + d * to + ac * half_w, t + d * to - ac * half_w]:
+		r = r.expand(p)
+	return r
+
+
+## How many of a stair's steps (from the top) need the floor or ceiling at `y` opened over them (head room).
+static func _open_steps(top_y: float, steps: int, y: float) -> int:
+	var n := 0
+	for k in steps:
+		if top_y - (k + 1) * Ruins.RISE + 2.05 > y:
+			n = k + 1
+	return n
+
+
+## The basement under a ruin: a stair down in a stone-lined well, a room lined with coursed walls under a timber
+## ceiling, and what was kept there (stores on shelves and racks, prison cells, or the far end fallen in). Dark: a
+## single torch burns by the foot of the stair. `top_cut`: for a stair from a floor above the ground (a crypt),
+## where that floor stands (its stair is open to it, with a low wall round the opening).
+func _basement(kit: MeshKit, ru: Dictionary, index: int) -> void:
+	var b: Dictionary = ru.basement
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash([int(ru.seed), "cellar"])
+	var glow := MeshKit.new(int(ru.seed) + 9)
+	var c: Vector2 = b.centre
+	var half: Vector2 = b.half
+	var fy := float(b.floor)
+	var cy := float(b.ceil)
+	var fl: Dictionary = b.flight
+	var t: Vector2 = fl.top
+	var d: Vector2 = fl.dir
+	var ac := Vector2(-d.y, d.x)
+	var top_y := float(fl.top_y)
+	var steps := int(fl.steps)
+	var inside := bool(fl.inside)
+	var from_floor: bool = ru.kind == "temple" and inside   # (down from the crypt's floor, not from the ground)
+	var run := Ruins.RUN
+	var rise := Ruins.RISE
+	var lo := c - half
+	var hi := c + half
+	var length := absf(d.x) * half.x + absf(d.y) * half.y   # the room's half length, along the stair
+	var k_open := _open_steps(top_y, steps, cy - 0.25) if inside else 0
+	var bx := Basis(Vector3.UP, -atan2(ac.y, ac.x))   # (a block's x across the stair, z along it)
+	var timber := Color(0.34, 0.25, 0.17)
+	_dim = 0.35
+	# --- The stair: steps down, each solid down to the next, walls either side up to the ground.
+	for k in steps:
+		var y := top_y - (k + 1) * rise
+		var p := t + d * ((k + 0.5) * run)
+		if y < fy + 0.05:
+			continue   # (down at the floor)
+		var bottom := maxf(y - 0.45, fy)
+		var xf := Transform3D(bx, Vector3(p.x, (y + bottom) * 0.5, p.y))
+		_block(kit, Vector3(1.5, y - bottom, run + 0.01), xf, _shade(rng).darkened(0.12))
+		_solid(Vector3(1.5, y - bottom, run + 0.01), xf)
+	var k_floor := _open_steps(top_y, steps, top_y - 0.1) if from_floor else 0
+	for k in steps:
+		var y := top_y - (k + 1) * rise
+		var p := t + d * ((k + 0.5) * run)
+		if inside and k >= k_open:
+			break   # (on down it's in the room, under its ceiling)
+		if not inside and Rect2(lo, hi - lo).grow(-0.25).has_point(p):
+			continue   # (through the doorway, in the room)
+		for s in [-1.0, 1.0]:
+			var q: Vector2 = p + ac * s * 1.125
+			var bottom := maxf(y - 0.5, cy - 0.05) if inside else maxf(y - 0.5, fy)
+			var top: float
+			if from_floor:
+				top = top_y + 0.55 if k < k_floor else top_y - 0.1
+			else:
+				top = maxf(_gy(q.x, q.y), top_y - (k + 1) * rise * 0.0) + 0.45
+			if top - bottom < 0.1:
+				continue
+			var xf := Transform3D(bx, Vector3(q.x, (top + bottom) * 0.5, q.y))
+			_block(kit, Vector3(0.75, top - bottom, run + 0.02), xf, _shade(rng).darkened(0.06), _mossy * 0.5 if not from_floor else 0.0)
+			_solid(Vector3(0.75, top - bottom, run + 0.02), xf)
+	if inside:
+		# The well's far end, from the room's ceiling up (and in a crypt, a low wall across its opening, and the
+		# shaft closed behind its top under the crypt's floor).
+		var e := t + d * (k_open * run + 0.2)
+		var top := (top_y - 0.1) if from_floor else _gy(e.x, e.y) + 0.45
+		var xf := Transform3D(bx, Vector3(e.x, (top + cy - 0.05) * 0.5, e.y))
+		_block(kit, Vector3(3.0, top - cy + 0.05, 0.4), xf, _shade(rng).darkened(0.06))
+		_solid(Vector3(3.0, top - cy + 0.05, 0.4), xf)
+		if from_floor:
+			var f := t + d * (k_floor * run + 0.2)
+			var fxf := Transform3D(bx, Vector3(f.x, top_y + 0.275, f.y))
+			_block(kit, Vector3(3.0, 0.55, 0.4), fxf, _shade(rng))
+			_solid(Vector3(3.0, 0.55, 0.4), fxf)
+			var y0 := top_y - rise
+			var bxf := Transform3D(bx, Vector3(t.x - d.x * 0.2, (top_y - 0.1 + y0 - 0.6) * 0.5, t.y - d.y * 0.2))
+			_block(kit, Vector3(3.0, top_y - 0.1 - y0 + 0.6, 0.4), bxf, _shade(rng).darkened(0.1))
+			_solid(Vector3(3.0, top_y - 0.1 - y0 + 0.6, 0.4), bxf)
+	# --- The room: a floor of flags, coursed walls, a timber ceiling.
+	var nx := maxi(2, roundi(half.x * 2.0 / 1.1))
+	var nz := maxi(2, roundi(half.y * 2.0 / 1.1))
+	for i in nx:
+		for j in nz:
+			var p := lo + Vector2((i + 0.5) * half.x * 2.0 / nx, (j + 0.5) * half.y * 2.0 / nz)
+			_block(kit, Vector3(half.x * 2.0 / nx - 0.05, 0.1, half.y * 2.0 / nz - 0.05), Transform3D(Basis(Vector3.UP, rng.randf_range(-0.02, 0.02)), Vector3(p.x, fy + 0.0, p.y)),
+				_stone.darkened(rng.randf_range(0.1, 0.25)))
+	_solid(Vector3(half.x * 2.0, 0.5, half.y * 2.0), Transform3D(Basis(), Vector3(c.x, fy - 0.2, c.y)))
+	var kinds: Array = b.kinds
+	var away: Vector2 = d   # (the far end: away from where the stair comes down)
+	var far_c := c + away * length
+	var cavein := "cavein" in kinds
+	var edges := [[lo, Vector2(hi.x, lo.y)], [Vector2(hi.x, lo.y), hi], [hi, Vector2(lo.x, hi.y)], [Vector2(lo.x, hi.y), lo]]
+	for ed: Array in edges:
+		var a: Vector2 = ed[0]
+		var e: Vector2 = ed[1]
+		var mid := (a + e) * 0.5
+		var len := a.distance_to(e)
+		var ops: Array = []
+		if not inside and mid.distance_to(c - d * length) < 0.05:   # where the stair comes in
+			var s := (t - a).dot((e - a) / len)
+			ops.append([s - 0.8, s + 0.8, 2.3])
+		if cavein and mid.distance_to(far_c) < 0.05:                 # where the far end's fallen in
+			ops.append([len * 0.28, len * 0.72, 99.0])
+		_wall(kit, rng, a, e, fy + 0.05, cy - fy - 0.05, 0.4, ops, 2.3, 0.0)
+	# The ceiling: beams across the room, boards over them (none over the stair's well, or where it's fallen in).
+	var holes: Array = []
+	if inside:
+		holes.append(_flight_rect(fl, -0.45, k_open * run + 0.05, 0.77))
+	var fallen := Rect2()
+	if cavein:
+		var w := absf(away.y) * half.x + absf(away.x) * half.y
+		var ax := Vector2(-away.y, away.x)
+		fallen = Rect2(far_c - away * 2.2 - ax * w * 0.55, Vector2.ZERO).expand(far_c + ax * w * 0.55)
+		holes.append(fallen)
+	var pieces: Array = [Rect2(lo, hi - lo)]
+	for h: Rect2 in holes:
+		var next: Array = []
+		for pc: Rect2 in pieces:
+			if pc.intersects(h):
+				next.append_array(_rect_minus(pc, h))
+			else:
+				next.append(pc)
+		pieces = next
+	for pc: Rect2 in pieces:
+		if pc.size.x < 0.1 or pc.size.y < 0.1:
+			continue
+		_block(kit, Vector3(pc.size.x, 0.1, pc.size.y), Transform3D(Basis(), Vector3(pc.get_center().x, cy - 0.05, pc.get_center().y)), timber.darkened(0.2))
+	var short_x := half.x < half.y   # beams run the short way
+	var n_beams := maxi(2, roundi((half.y if short_x else half.x) * 2.0 / 1.3))
+	for i in n_beams:
+		var u := lerpf(-1.0, 1.0, (i + 0.5) / n_beams) * ((half.y if short_x else half.x) - 0.3)
+		var beam := Rect2(Vector2(lo.x, c.y + u - 0.11), Vector2(half.x * 2.0, 0.22)) if short_x else Rect2(Vector2(c.x + u - 0.11, lo.y), Vector2(0.22, half.y * 2.0))
+		var bits: Array = [beam]
+		for h: Rect2 in holes:
+			var next: Array = []
+			for pc: Rect2 in bits:
+				if pc.intersects(h):
+					next.append_array(_rect_minus(pc, h))
+				else:
+					next.append(pc)
+			bits = next
+		for pc: Rect2 in bits:
+			if pc.size.x < 0.3 and pc.size.y < 0.3:
+				continue
+			_block(kit, Vector3(pc.size.x, 0.26, pc.size.y), Transform3D(Basis(), Vector3(pc.get_center().x, cy - 0.23, pc.get_center().y)), timber)
+	# --- What's in it: one kind, or one at each end (the far end fallen in, if any).
+	var taken: Array = []   # [Vector2, radius]
+	var no_go: Array = []   # Rect2s: the stair's foot, the doorway's way in
+	if inside:
+		no_go.append(_flight_rect(fl, -0.5, steps * run + 1.4, 0.95))
+	else:
+		no_go.append(_flight_rect(fl, steps * run - 0.5, steps * run + 1.6, 1.0))
+	if cavein:
+		no_go.append(fallen.grow(0.3))
+	var halves: Array = []
+	if kinds.size() == 1:
+		halves.append([kinds[0], Rect2(lo, hi - lo)])
+	else:
+		var wide := absf(ac.x) * half.x + absf(ac.y) * half.y
+		var near_rect := Rect2(c - d * length - ac * wide, Vector2.ZERO).expand(c + ac * wide)
+		var far_rect := Rect2(c + d * length - ac * wide, Vector2.ZERO).expand(c + ac * wide)
+		halves.append([kinds[0], near_rect])
+		halves.append([kinds[1], far_rect])
+	var chest_done := false
+	for hv: Array in halves:
+		var kind: String = hv[0]
+		var zone: Rect2 = hv[1]
+		match kind:
+			"store":
+				chest_done = _cellar_store(kit, glow, zone, Rect2(lo, hi - lo), fy, rng, taken, no_go, index, chest_done)
+			"cells":
+				var flight_side := ac * signf((t - c).dot(ac)) if inside else Vector2.ZERO
+				chest_done = _cellar_cells(kit, glow, zone, Rect2(lo, hi - lo), fy, cy, rng, taken, no_go, index, chest_done, flight_side)
+			"cavein":
+				chest_done = _cellar_cavein(kit, glow, b, far_c, away, fy, cy, rng, index, chest_done)
+	# The chest, if what's here had no room for it: wherever's clear, as far from the stair as can be.
+	if not chest_done:
+		var best_p := Vector2.INF
+		var far := -1.0
+		var room := Rect2(lo, hi - lo)
+		for i in 12:
+			for j in 12:
+				var p := lo + Vector2((i + 0.5) / 12.0 * half.x * 2.0, (j + 0.5) / 12.0 * half.y * 2.0)
+				if _fits(p, 0.5, room, no_go, taken) and p.distance_to(t) > far:
+					far = p.distance_to(t)
+					best_p = p
+		if best_p == Vector2.INF:
+			best_p = c   # (crowded: in the middle)
+		var to_mid := (c - best_p).normalized() if best_p.distance_to(c) > 0.1 else -d
+		_chest(kit, Transform3D(Basis(Vector3.UP, atan2(to_mid.x, to_mid.y)), Vector3(best_p.x, fy + 0.05, best_p.y)), index, "ruin_chest_%d" % (100 + index))
+		taken.append([best_p, 0.5])
+	# A torch on the wall by the foot of the stair.
+	var face := t + d * (steps * run + (0.6 if inside else 1.0))   # (onto the wall nearest the stair's foot)
+	var best := 1e9
+	var spot := Vector2.ZERO
+	var out := Vector2.ZERO
+	for ed: Array in edges:
+		var a: Vector2 = ed[0]
+		var e: Vector2 = ed[1]
+		var dir := (e - a).normalized()
+		var s := clampf((face - a).dot(dir), 0.6, a.distance_to(e) - 0.6)
+		var q := a + dir * s
+		var n := Vector2(-dir.y, dir.x)
+		if (c - q).dot(n) < 0.0:
+			n = -n
+		var dist := q.distance_to(face)
+		if dist < best and not (cavein and q.distance_to(far_c) < 1.0) and not _rect_list_has(no_go.slice(0, 1), q + n * 0.4):
+			best = dist
+			spot = q + n * 0.2
+			out = n
+	if best < 1e8:
+		var yaw := atan2(out.x, out.y)
+		var txf := Transform3D(Basis(Vector3.UP, yaw), Vector3(spot.x, fy + 1.55, spot.y))
+		_prop(kit, glow, "wall_torch", txf)
+		var light := OmniLight3D.new()
+		light.light_color = Color(1.0, 0.62, 0.3)
+		light.light_energy = 1.1
+		light.omni_range = 7.5
+		light.omni_attenuation = 1.3
+		light.shadow_enabled = false
+		light.distance_fade_enabled = true
+		light.distance_fade_begin = 40.0
+		light.distance_fade_length = 10.0
+		light.position = _frame * (txf * Vector3(0, 0.35, 0.3))
+		add_child(light)
+	_commit_glow(glow)
+	_dim = 1.0
+
+
+static func _rect_list_has(list: Array, p: Vector2) -> bool:
+	for r: Rect2 in list:
+		if r.has_point(p):
+			return true
+	return false
+
+
+## Whether a thing `r` round p fits: inside the room (clear of its walls), out of the way, clear of what's there.
+func _fits(p: Vector2, r: float, room: Rect2, no_go: Array, taken: Array) -> bool:
+	if not room.grow(-0.22 - r).has_point(p):
+		return false
+	for g: Rect2 in no_go:
+		if g.grow(r).has_point(p):
+			return false
+	for tk: Array in taken:
+		if (tk[0] as Vector2).distance_to(p) < float(tk[1]) + r:
+			return false
+	return true
+
+
+## Spots along the walls of `zone` (frame xz), each with the way into the room: [point at the wall face, inward].
+static func _wall_spots(zone: Rect2, room: Rect2, step: float) -> Array:
+	var out: Array = []
+	var lo := room.position + Vector2(0.2, 0.2)
+	var hi := room.end - Vector2(0.2, 0.2)
+	for ed: Array in [[Vector2(lo.x, lo.y), Vector2(hi.x, lo.y), Vector2(0, 1)], [Vector2(hi.x, lo.y), Vector2(hi.x, hi.y), Vector2(-1, 0)],
+			[Vector2(hi.x, hi.y), Vector2(lo.x, hi.y), Vector2(0, -1)], [Vector2(lo.x, hi.y), Vector2(lo.x, lo.y), Vector2(1, 0)]]:
+		var a: Vector2 = ed[0]
+		var e: Vector2 = ed[1]
+		var n: Vector2 = ed[2]
+		var len := a.distance_to(e)
+		var s := 0.7
+		while s < len - 0.6:
+			var p := a + (e - a) / len * s
+			if zone.grow(0.05).has_point(p):
+				out.append([p, n])
+			s += step
+	return out
+
+
+## Stores: shelves and casks along the walls, crates, barrels and sacks heaped in the corners. Returns whether the
+## chest's been placed (one, among the crates).
+func _cellar_store(kit: MeshKit, glow: MeshKit, zone: Rect2, room: Rect2, fy: float, rng: RandomNumberGenerator, taken: Array, no_go: Array, index: int, chest_done: bool) -> bool:
+	var spots := _wall_spots(zone, room, 1.25)
+	for i in range(spots.size() - 1, 0, -1):
+		var j := rng.randi() % (i + 1)
+		var tmp: Variant = spots[i]
+		spots[i] = spots[j]
+		spots[j] = tmp
+	var racks := 0
+	for sp: Array in spots:
+		var p: Vector2 = sp[0]
+		var n: Vector2 = sp[1]
+		var yaw := atan2(n.x, n.y)
+		var roll := rng.randf()
+		if roll < 0.3 and racks < 1 and _fits(p + n * 0.3, 1.0, room, no_go, taken):
+			_prop(kit, glow, "wine_rack", Transform3D(Basis(Vector3.UP, yaw), Vector3(p.x + n.x * 0.27, fy + 0.05, p.y + n.y * 0.27)))
+			_solid(Vector3(2.0, 1.2, 0.5), Transform3D(Basis(Vector3.UP, yaw), Vector3(p.x + n.x * 0.27, fy + 0.65, p.y + n.y * 0.27)))
+			taken.append([p + n * 0.3, 1.0])
+			racks += 1
+		elif roll < 0.65 and _fits(p + n * 0.2, 0.6, room, no_go, taken):
+			_prop(kit, glow, "shelf", Transform3D(Basis(Vector3.UP, yaw), Vector3(p.x + n.x * 0.2, fy + 0.05, p.y + n.y * 0.2)))
+			_solid(Vector3(1.15, 1.8, 0.36), Transform3D(Basis(Vector3.UP, yaw), Vector3(p.x + n.x * 0.2, fy + 0.95, p.y + n.y * 0.2)))
+			taken.append([p + n * 0.2, 0.6])
+		elif roll < 0.9:
+			var q := p + n * 0.4
+			if _fits(q, 0.38, room, no_go, taken):
+				var kind := "crate" if rng.randf() < 0.55 else "barrel"
+				var xf := Transform3D(Basis(Vector3.UP, rng.randf() * TAU), Vector3(q.x, fy + 0.05, q.y))
+				_prop(kit, glow, kind, xf)
+				_solid(Vector3(0.62, 0.8, 0.62), Transform3D(xf.basis, xf.origin + Vector3(0, 0.4, 0)))
+				taken.append([q, 0.38])
+				if kind == "crate" and rng.randf() < 0.4:
+					_prop(kit, glow, "crate", Transform3D(Basis(Vector3.UP, rng.randf() * TAU), xf.origin + Vector3(0, 0.625, 0)))
+				for k in 2:
+					var sq := q + Vector2(rng.randf_range(-0.7, 0.7), rng.randf_range(-0.7, 0.7))
+					if _fits(sq, 0.25, room, no_go, taken):
+						_prop(kit, glow, "sack", Transform3D(Basis(Vector3.UP, rng.randf() * TAU), Vector3(sq.x, fy + 0.05, sq.y)))
+						taken.append([sq, 0.25])
+	if not chest_done:
+		for sp: Array in spots:
+			var q: Vector2 = (sp[0] as Vector2) + (sp[1] as Vector2) * 0.45
+			if _fits(q, 0.55, room, no_go, taken):
+				_chest(kit, Transform3D(Basis(Vector3.UP, atan2((sp[1] as Vector2).x, (sp[1] as Vector2).y)), Vector3(q.x, fy + 0.05, q.y)), index, "ruin_chest_%d" % (100 + index))
+				taken.append([q, 0.55])
+				return true
+	return chest_done
+
+
+## Prison cells along a wall: barred fronts, stone between them, shackles on the back walls, what's left of a prisoner
+## in one; the jailer's table across from them. `avoid_side`: the wall the stair runs along (cells go on the other).
+func _cellar_cells(kit: MeshKit, glow: MeshKit, zone: Rect2, room: Rect2, fy: float, cy: float, rng: RandomNumberGenerator, taken: Array, no_go: Array, index: int,
+		chest_done: bool, avoid_side: Vector2) -> bool:
+	var lo := room.position + Vector2(0.2, 0.2)
+	var hi := room.end - Vector2(0.2, 0.2)
+	# Along whichever long wall of the zone is clear of the stair (and has the room).
+	var walls: Array = []
+	var long_x := zone.size.x >= zone.size.y
+	if long_x:
+		walls = [[Vector2(zone.position.x, lo.y), Vector2(zone.end.x, lo.y), Vector2(0, 1)], [Vector2(zone.position.x, hi.y), Vector2(zone.end.x, hi.y), Vector2(0, -1)]]
+	else:
+		walls = [[Vector2(lo.x, zone.position.y), Vector2(lo.x, zone.end.y), Vector2(1, 0)], [Vector2(hi.x, zone.position.y), Vector2(hi.x, zone.end.y), Vector2(-1, 0)]]
+	if avoid_side != Vector2.ZERO:
+		walls = walls.filter(func(w: Array) -> bool: return (w[2] as Vector2).dot(avoid_side) > -0.5)   # (not the stair's wall)
+	if rng.randf() < 0.5:
+		walls.reverse()
+	var depth := 1.7
+	for w: Array in walls:
+		var a: Vector2 = w[0]
+		var e: Vector2 = w[1]
+		var n: Vector2 = w[2]
+		var len := a.distance_to(e)
+		var along := (e - a) / len
+		var n_cells := clampi(floori((len - 0.4) / 2.5), 0, 3)
+		if n_cells == 0:
+			continue
+		var start := (len - n_cells * 2.5) * 0.5
+		var ok := true
+		for ci in n_cells:
+			var mid := a + along * (start + (ci + 0.5) * 2.5) + n * depth * 0.5
+			for g: Rect2 in no_go:
+				if g.grow(0.1).intersects(Rect2(mid - Vector2(1.25, 1.25), Vector2(2.5, 2.5))):
+					ok = false
+		if not ok:
+			continue
+		var yaw := atan2(n.x, n.y)
+		var b := Basis(Vector3.UP, yaw)
+		var h := cy - fy - 0.05
+		for ci in n_cells + 1:   # stone between and at the ends
+			var p := a + along * (start + ci * 2.5) + n * depth * 0.5
+			_block(kit, Vector3(0.3, h, depth), Transform3D(b, Vector3(p.x, fy + h * 0.5, p.y)), _shade(rng).darkened(0.08))
+			_solid(Vector3(0.3, h, depth), Transform3D(b, Vector3(p.x, fy + h * 0.5, p.y)))
+		var bones_in := rng.randi() % n_cells
+		for ci in n_cells:
+			var front := a + along * (start + (ci + 0.5) * 2.5) + n * depth
+			var fxf := Transform3D(b, Vector3(front.x, fy + 0.05, front.y))   # (its door swings out into the room)
+			_prop(kit, glow, "cell", fxf)
+			# The bars' collider, the doorway left open.
+			for part: Vector2 in [Vector2(-1.2, 0.25), Vector2(1.0, 1.2)]:
+				var px := (part.x + part.y) * 0.5
+				var wid := part.y - part.x
+				_solid(Vector3(wid, 2.3, 0.08), fxf * Transform3D(Basis(), Vector3(px, 1.15, 0)))
+			var back := a + along * (start + (ci + 0.5) * 2.5)
+			_prop(kit, glow, "chains", Transform3D(b, Vector3(back.x, fy + 0.05, back.y)))
+			# Straw on the floor.
+			for k in 4:
+				var sp := back + n * rng.randf_range(0.4, 1.3) + along * rng.randf_range(-0.9, 0.9)
+				_block(kit, Vector3(rng.randf_range(0.4, 0.8), 0.04, rng.randf_range(0.3, 0.6)), Transform3D(Basis(Vector3.UP, rng.randf() * TAU), Vector3(sp.x, fy + 0.07, sp.y)), Color(0.6, 0.52, 0.32))
+			if ci == bones_in:
+				_bones(kit, back + n * 0.55, yaw, rng, fy + 0.07)
+			elif not chest_done and rng.randf() < 0.7:
+				var q := back + n * 0.6 + along * 0.4
+				_chest(kit, Transform3D(Basis(Vector3.UP, yaw), Vector3(q.x, fy + 0.05, q.y)), index, "ruin_chest_%d" % (100 + index))
+				chest_done = true
+			taken.append([a + along * (start + (ci + 0.5) * 2.5) + n * depth * 0.5, 1.3])
+		# The jailer's table and stool across from them.
+		var tp := a + along * (len * 0.5) + n * (depth + 1.4)
+		if _fits(tp, 0.75, room, no_go, taken):
+			var tb := Basis(Vector3.UP, yaw + PI * 0.5)
+			_prop(kit, glow, "table", Transform3D(tb, Vector3(tp.x, fy + 0.05, tp.y)))
+			_solid(Vector3(1.3, 0.8, 0.85), Transform3D(tb, Vector3(tp.x, fy + 0.45, tp.y)))
+			_prop(kit, glow, "dice", Transform3D(tb, Vector3(tp.x, fy + 0.842, tp.y)) * Transform3D(Basis(), Vector3(0.1, 0, 0.05)))
+			_prop(kit, glow, "chair", Transform3D(tb * Basis(Vector3.UP, PI), Vector3(tp.x, fy + 0.05, tp.y) + tb * Vector3(0, 0, 0.6)))
+			taken.append([tp, 0.85])
+		break
+	if not chest_done:
+		return _cellar_store(kit, glow, zone, room, fy, rng, taken, no_go, index, false)
+	return chest_done
+
+
+## The far end fallen in: the ceiling down and the earth and stones come through after it, broken beams leaning
+## out of the heap. With a passage on into the rock beyond (Ruins.dig), rubble down it too.
+func _cellar_cavein(kit: MeshKit, glow: MeshKit, b: Dictionary, far_c: Vector2, away: Vector2, fy: float, cy: float, rng: RandomNumberGenerator, index: int, chest_done: bool) -> bool:
+	var ax := Vector2(-away.y, away.x)
+	var half: Vector2 = b.half
+	var w := absf(away.y) * half.x + absf(away.x) * half.y
+	var earth := _stone.darkened(0.35).lerp(Color(0.36, 0.3, 0.24), 0.5)
+	for i in 26:
+		var u := rng.randf_range(-0.9, 0.9) * w * 0.6
+		var v := rng.randf_range(0.0, 2.4)   # (out from the far wall)
+		var p := far_c - away * v + ax * u
+		var hgt := (2.4 - v) / 2.4 * (cy - fy) * rng.randf_range(0.5, 0.95)
+		var s := Vector3(rng.randf_range(0.5, 1.1), rng.randf_range(0.3, 0.6), rng.randf_range(0.4, 0.9))
+		var bb := Basis(Vector3.UP, rng.randf() * TAU) * Basis(Vector3(rng.randf() - 0.5, 0, rng.randf() - 0.5).normalized(), rng.randf_range(0.1, 0.5))
+		_block(kit, s, Transform3D(bb, Vector3(p.x, fy + maxf(hgt - s.y * 0.3, 0.1), p.y)), earth.lightened(rng.randf_range(-0.05, 0.12)) if i % 3 else _shade(rng).darkened(0.1))
+	# The heap: you can climb its foot, not walk through it.
+	var hb := Basis(Vector3.UP, -atan2(ax.y, ax.x))
+	var hh := (cy - fy) * 0.35
+	for k in 2:
+		var deep := 2.4 - k * 1.2
+		var m := far_c - away * deep * 0.5
+		_solid(Vector3(w * 1.2, hh * (k + 1), deep), Transform3D(hb, Vector3(m.x, fy + hh * (k + 1) * 0.5, m.y)))
+	for k in 3:
+		var u := rng.randf_range(-0.6, 0.6) * w
+		var a := far_c - away * rng.randf_range(0.0, 0.6) + ax * u
+		var e := far_c - away * rng.randf_range(2.0, 3.2) + ax * (u + rng.randf_range(-0.8, 0.8))
+		var a3 := Vector3(a.x, cy - rng.randf_range(0.1, 0.6), a.y)
+		var e3 := Vector3(e.x, fy + 0.15, e.y)
+		var dirv := (e3 - a3).normalized()
+		var zb := dirv.cross(Vector3.UP).normalized()
+		var xf := Transform3D(Basis(zb.cross(dirv), dirv, zb).orthonormalized(), (a3 + e3) * 0.5)
+		_block(kit, Vector3(0.24, a3.distance_to(e3), 0.28), xf, Color(0.3, 0.22, 0.15))
+	if b.has("tunnel"):
+		var tn: Array = b.tunnel
+		var from: Vector2 = tn[0]
+		var to: Vector2 = tn[1]
+		for i in 8:
+			var p := from.lerp(to, rng.randf_range(0.1, 0.95)) + Vector2(rng.randf_range(-0.6, 0.6), rng.randf_range(-0.6, 0.6))
+			var s := Vector3(rng.randf_range(0.3, 0.7), rng.randf_range(0.2, 0.4), rng.randf_range(0.3, 0.6))
+			_block(kit, s, Transform3D(Basis(Vector3.UP, rng.randf() * TAU), Vector3(p.x, fy - 0.05 + s.y * 0.3, p.y)), earth)
+		# A prop where the passage leaves the heap: two posts and a cap, half buried.
+		var tdir := (to - from).normalized()
+		var tac := Vector2(-tdir.y, tdir.x)
+		var at := from + tdir * 1.2
+		for sx in [-1.0, 1.0]:
+			var pp: Vector2 = at + tac * sx * 0.85
+			_block(kit, Vector3(0.18, 2.0, 0.18), Transform3D(Basis(), Vector3(pp.x, fy + 1.0, pp.y)), Color(0.3, 0.22, 0.15))
+		_block(kit, Vector3(0.2, 0.2, 2.0), Transform3D(Basis(Vector3.UP, -atan2(tac.y, tac.x) + PI * 0.5), Vector3(at.x, fy + 2.05, at.y)), Color(0.3, 0.22, 0.15))
+		if not chest_done:
+			var q := from.lerp(to, 0.85)
+			_chest(kit, Transform3D(Basis(Vector3.UP, atan2(-tdir.x, -tdir.y)), Vector3(q.x, fy + 0.02, q.y)), index, "ruin_chest_%d" % (100 + index))
+			chest_done = true
+	return chest_done
+
+
+## A skeleton lying on its back on the floor (at p, head toward `yaw`'s back).
+func _bones(kit: MeshKit, p: Vector2, yaw: float, rng: RandomNumberGenerator, y: float) -> void:
+	var bone := Color(0.8, 0.76, 0.66, _dim)
+	var b := Basis(Vector3.UP, yaw + rng.randf_range(-0.4, 0.4))
+	var o := Vector3(p.x, y, p.y)
+	kit.add_primitive(MeshKit.sphere(0.1, 9, 6), Transform3D(b.scaled(Vector3(0.9, 0.85, 1.05)), o + b * Vector3(0.05, 0.09, -0.62)), bone, 0.02, 0.04)
+	kit.loft([o + b * Vector3(0, 0.05, -0.5), o + b * Vector3(0, 0.05, 0.0)], [0.025, 0.022], 5, bone)
+	for r in 5:
+		var z := -0.42 + r * 0.07
+		for s in [-1.0, 1.0]:
+			kit.loft([o + b * Vector3(0, 0.06, z), o + b * Vector3(s * 0.13, 0.08, z + 0.02), o + b * Vector3(s * 0.15, 0.02, z + 0.04)], [0.012, 0.011, 0.01], 4, bone)
+	kit.add_primitive(MeshKit.sphere(0.1, 8, 5), Transform3D(b.scaled(Vector3(1.4, 0.5, 0.9)), o + b * Vector3(0, 0.05, 0.05)), bone, 0.05, 0.04)
+	for s in [-1.0, 1.0]:
+		kit.loft([o + b * Vector3(s * 0.09, 0.04, 0.08), o + b * Vector3(s * 0.12 + rng.randf_range(-0.05, 0.05), 0.04, 0.5), o + b * Vector3(s * 0.14, 0.04, 0.92)], [0.028, 0.022, 0.02], 5, bone)
+		kit.loft([o + b * Vector3(s * 0.17, 0.05, -0.42), o + b * Vector3(s * 0.25, 0.04, -0.12), o + b * Vector3(s * 0.22 + rng.randf_range(-0.1, 0.1), 0.03, 0.15)], [0.02, 0.016, 0.014], 5, bone)
 
 
 # --- Cave vaults --------------------------------------------------------------------------------

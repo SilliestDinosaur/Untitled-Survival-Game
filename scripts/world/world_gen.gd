@@ -164,6 +164,7 @@ func _init(seed_value: int, pal: WorldPalette) -> void:
 	caves = Caves.plan(self)   # planned from the base ground, so it's the same on every machine
 	landmarks = Landmarks.plan(self)
 	ruins = Ruins.plan(self)   # (after the landmarks, to keep clear of them)
+	Ruins.dig(self, ruins)   # (their basements: carved into the ground like the caves, in newer worlds)
 
 
 ## Terrain height in meters at world position (x, z). Sea level is 0.

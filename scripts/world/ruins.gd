@@ -267,3 +267,208 @@ static func _clear(out: Array, landmarks: Array, x: float, z: float) -> bool:
 		if Vector2(lm.pos.x - x, lm.pos.z - z).length() < CLEAR_OF_LANDMARKS:
 			return false
 	return true
+
+
+# --- Basements -----------------------------------------------------------------------------------
+# Under some ruins (forts, temples: never a lone tower) a cellar dug into the ground, a stair down to it. Only worlds
+# made since basements came (Game.world_v >= BASEMENT_V) have them: they're carved out of the ground like the caves
+# (pieces added to the cave plan, see VoxelTerrain), and an older save's ground stays as it was.
+#
+# A basement, in the ruin's own frame (see RuinModels): {centre: Vector2, half: Vector2 (x across, z deep), floor,
+# ceil (heights), flight: {top: Vector2, dir: Vector2 (the way down), top_y, steps, inside (the stair runs down inside
+# the room, along a wall: else it comes in from outside, through a doorway)}, kinds: [what's in it: "store", "cells",
+# "cavein"], tunnel: [from, to] (a rough passage on from a cave-in), or none}.
+
+const BASEMENT_V := 3
+const RISE := 0.25
+const RUN := 0.28
+const ROOM_H := 2.7     ## floor to ceiling
+const UNDER := 1.9      ## the ceiling's this far under the lowest ground over the room (a skin of rock over it)
+const SHAFT_R := 1.45   ## the stair shaft's carve (its walls are this far out from the flight's middle)
+
+
+static func dig(gen: WorldGen, ruins: Array) -> void:
+	if Game.world_v < BASEMENT_V or gen.caves.is_empty() or not gen.caves.has("segs"):
+		return
+	if not gen.caves.has("hatches"):
+		gen.caves.hatches = []
+	for ru: Dictionary in ruins:
+		var rng := RandomNumberGenerator.new()
+		rng.seed = hash([int(ru.seed), "basement"])
+		var style := "fort" if bool(ru.get("fort", false)) else ("tower" if ru.kind == "tower" else RuinModels.temple_style(int(ru.seed)))
+		if ru.kind == "temple":
+			ru.style = style   # (the builder builds this kind, so the basement fits it)
+		if style == "tower" or rng.randf() > 0.8:
+			continue
+		var frame := Transform3D(Basis(Vector3.UP, float(ru.yaw)), ru.pos)
+		var b := _layout(gen, ru, style, frame, rng)
+		if b.is_empty():
+			continue
+		# Clear of the caves (a cellar breaking into a cave would look odd from both sides).
+		var clash := false
+		var half: Vector2 = b.half
+		for i in 3:
+			for j in 3:
+				var p: Vector2 = (b.centre as Vector2) + Vector2((i - 1) * half.x, (j - 1) * half.y)
+				if Caves.void_distance(gen.caves, frame * Vector3(p.x, float(b.floor) + 1.3, p.y)) < 4.0:
+					clash = true
+		if clash:
+			continue
+		var kinds: Array = []
+		var pick := rng.randf()
+		if pick < 0.3:
+			kinds = ["store"]
+		elif pick < 0.5:
+			kinds = ["cells"]
+		elif pick < 0.75:
+			kinds = ["store", "cells"]
+		elif pick < 0.9:
+			kinds = ["store", "cavein"]
+		else:
+			kinds = ["cells", "cavein"]
+		b.kinds = kinds
+		var pieces := _pieces(b, frame)
+		if "cavein" in kinds and rng.randf() < 0.6:
+			# A rough passage on through the fallen end, a few metres into the rock.
+			var fl: Dictionary = b.flight
+			var away: Vector2 = fl.dir if bool(fl.inside) else -(fl.dir as Vector2)
+			var c: Vector2 = b.centre
+			var from := c + away * (absf(away.x) * half.x + absf(away.y) * half.y)
+			var to := from + away.rotated(rng.randf_range(-0.5, 0.5)) * rng.randf_range(4.0, 7.0)
+			b.tunnel = [from, to]
+			var y := float(b.floor)
+			pieces.append([frame * Vector3(from.x, y + 1.0, from.y), frame * Vector3(to.x, y + 1.0, to.y), 1.5, 1.2, 24.0, 28.0,
+				frame.origin.y + y - 0.15, frame.origin.y + y - 0.1, Caves.NO_CEILING, Caves.Rock.STONE, Caves.Rock.STONE])
+		Caves._add_pieces(gen.caves, pieces)
+		var fl: Dictionary = b.flight
+		var t2: Vector2 = fl.top
+		var b2: Vector2 = (fl.top as Vector2) + (fl.dir as Vector2) * int(fl.steps) * RUN
+		var wa := frame * Vector3(t2.x, 0, t2.y)
+		var wb := frame * Vector3(b2.x, 0, b2.y)
+		gen.caves.hatches.append([Vector2(wa.x, wa.z), Vector2(wb.x, wb.z), SHAFT_R + 0.2])
+		ru.basement = b
+
+
+## Lowest and highest drawn ground over a rectangle of the frame (as RuinModels._ground_span sees it).
+static func _span(gen: WorldGen, frame: Transform3D, c: Vector2, hw: float, hd: float) -> Vector2:
+	var lo := 1e9
+	var hi := -1e9
+	var cache := {}
+	for i in 7:
+		for j in 7:
+			var w := frame * Vector3(c.x + lerpf(-hw, hw, i / 6.0), 0, c.y + lerpf(-hd, hd, j / 6.0))
+			var h := ChunkGenerator.surface_height(gen, w.x, w.z, cache) - frame.origin.y
+			lo = minf(lo, h)
+			hi = maxf(hi, h)
+	return Vector2(lo, hi)
+
+
+static func _ground(gen: WorldGen, frame: Transform3D, p: Vector2) -> float:
+	var w := frame * Vector3(p.x, 0, p.y)
+	return ChunkGenerator.surface_height(gen, w.x, w.z) - frame.origin.y
+
+
+## Where the room and its stair go, for each kind of ruin (an empty Dictionary: none fits).
+static func _layout(gen: WorldGen, ru: Dictionary, style: String, frame: Transform3D, rng: RandomNumberGenerator) -> Dictionary:
+	match style:
+		"fort":
+			# Under the courtyard; the stair down inside it, along one long wall, opening in the yard.
+			var span := float(design("tower", int(ru.seed)).span)
+			var half := Vector2(clampf(span * 0.42, 3.4, 4.6), clampf(span * 0.3, 2.6, 3.4))
+			var sx := 1.0 if rng.randf() < 0.5 else -1.0
+			var sz := 1.0 if rng.randf() < 0.5 else -1.0
+			return _inside(gen, frame, Vector2.ZERO, half, Vector2(sx, 0), sz, NAN)
+		"hall":
+			# Under the temple's crypt; the stair down from the crypt's floor, along a side wall.
+			var plan: Dictionary = design("temple", int(ru.seed)).plan
+			if not RuinModels.hall_has_crypt(plan):
+				return {}   # (no crypt to go down from)
+			var wide := float(plan.nx) * float(plan.cell)
+			var deep := float(plan.nz) * float(plan.cell)
+			var crypt_floor := _span(gen, frame, Vector2.ZERO, wide * 0.5 + 1.0, deep * 0.5 + 1.0).y + 0.2
+			var half := Vector2(minf(wide * 0.5 - 0.3, 6.0), minf(deep * 0.5 - 0.3, 6.0))
+			var sx := 1.0 if rng.randf() < 0.5 else -1.0
+			# Down its length, front to back (the stair's middle 1.3 in from the crypt's side wall).
+			var b := _inside(gen, frame, Vector2.ZERO, half, Vector2(0, 1), sx, crypt_floor, wide * 0.5 - 1.3)
+			if b.is_empty():   # (too short that way: across instead)
+				b = _inside(gen, frame, Vector2.ZERO, half, Vector2(sx, 0), -1.0, crypt_floor, deep * 0.5 - 1.3)
+			return b
+		_:   # an open ruin ("plinth", "complex"): under its platform, the stair coming in from outside at a side
+			var dims: Vector2 = ru.size
+			var sides := [Vector2(1, 0), Vector2(-1, 0), Vector2(0, 1)]
+			var out: Vector2 = sides[rng.randi() % sides.size()]
+			var across := Vector2(-out.y, out.x)
+			var edge := absf(out.x) * dims.x * 0.5 + absf(out.y) * dims.y * 0.5 + 0.7   # the platform's edge, that way
+			var h_out := rng.randf_range(2.8, 3.6)                                       # the room's half depth that way
+			var h_across := minf(rng.randf_range(2.6, 3.4), (absf(across.x) * dims.x + absf(across.y) * dims.y) * 0.5)
+			var wall := edge - 1.6                                                       # its outer wall, under the platform
+			var centre := out * (wall - h_out)
+			var half := Vector2(absf(out.x) * h_out + absf(across.x) * h_across, absf(out.y) * h_out + absf(across.y) * h_across)
+			var ground := _span(gen, frame, centre, half.x, half.y)
+			var ceil_y := ground.x - UNDER
+			var floor_y := ceil_y - ROOM_H
+			var top := out * (wall + 4.0)
+			var steps := 0
+			for k in 4:   # (the flight's length and where it starts settle together)
+				steps = ceili((_ground(gen, frame, top) - floor_y) / RISE)
+				top = out * (wall + steps * RUN)
+			if top.length() < edge + 0.6:
+				return {}
+			return {"centre": centre, "half": half, "floor": floor_y, "ceil": ceil_y,
+				"flight": {"top": top, "dir": -out, "top_y": _ground(gen, frame, top), "steps": steps, "inside": false}}
+
+
+## A room whose stair runs down inside it, along the wall on side `side` (+1/-1) across from `dir` (the way down),
+## starting near the room's end. `top_y`: the floor the stair starts from (NAN: the ground there). `line`: how far
+## from the room's middle the flight's middle runs (NAN: just inside the wall). Empty if the flight won't fit.
+static func _inside(gen: WorldGen, frame: Transform3D, centre: Vector2, half: Vector2, dir: Vector2, side: float, top_y: float, line := NAN) -> Dictionary:
+	var across := Vector2(-dir.y, dir.x) * side
+	var length := absf(dir.x) * half.x + absf(dir.y) * half.y
+	var width := absf(across.x) * half.x + absf(across.y) * half.y
+	var off: float = line if not is_nan(line) else width - 0.95
+	if off > width - 0.75:
+		return {}
+	var ground := _span(gen, frame, centre, half.x, half.y)
+	var ceil_y := ground.x - UNDER
+	var floor_y := ceil_y - ROOM_H
+	var top := centre - dir * (length - 0.35) + across * off
+	var start_y: float = top_y if not is_nan(top_y) else _ground(gen, frame, top)
+	var steps := ceili((start_y - floor_y) / RISE)
+	if steps * RUN > length * 2.0 - 1.0:
+		return {}
+	return {"centre": centre, "half": half, "floor": floor_y, "ceil": ceil_y,
+		"flight": {"top": top, "dir": dir, "top_y": start_y, "steps": steps, "inside": true}}
+
+
+## The cave pieces that carve a basement out of the ground (world space): rows of flat-floored, flat-topped pieces
+## filling the room (a little bigger than its walls), and the shaft down the stair.
+static func _pieces(b: Dictionary, frame: Transform3D) -> Array:
+	var out: Array = []
+	var c: Vector2 = b.centre
+	var half: Vector2 = b.half
+	var y0 := frame.origin.y
+	var lo := y0 + float(b.floor) - 0.25
+	var hi := y0 + float(b.ceil) + 0.35
+	var mid := (lo + hi) * 0.5
+	var r := (hi - lo) * 0.5 + 0.6
+	var long_x := half.x >= half.y
+	var length := half.x if long_x else half.y
+	var width := half.y if long_x else half.x
+	var rows := maxi(2, ceili(width * 2.0 / 2.3) + 1)
+	for i in rows:
+		var w := lerpf(-width, width, float(i) / (rows - 1))
+		var a2 := Vector2(-length + 0.4, w) if long_x else Vector2(w, -length + 0.4)
+		var b2 := Vector2(length - 0.4, w) if long_x else Vector2(w, length - 0.4)
+		var a := frame * Vector3(c.x + a2.x, 0, c.y + a2.y)
+		var bb := frame * Vector3(c.x + b2.x, 0, c.y + b2.y)
+		out.append([Vector3(a.x, mid, a.z), Vector3(bb.x, mid, bb.z), r, r, 20.0, 20.0, lo, lo, hi, Caves.Rock.STONE, Caves.Rock.STONE])
+	var fl: Dictionary = b.flight
+	var t2: Vector2 = fl.top
+	var e2: Vector2 = t2 + (fl.dir as Vector2) * (int(fl.steps) * RUN + 0.3)
+	var top_y := y0 + float(fl.top_y)
+	var bottom_y := y0 + float(b.floor)
+	var ta := frame * Vector3(t2.x, 0, t2.y)
+	var tb := frame * Vector3(e2.x, 0, e2.y)
+	out.append([Vector3(ta.x, top_y + 1.0, ta.z), Vector3(tb.x, bottom_y + 1.0, tb.z), SHAFT_R, SHAFT_R, 4.0, 16.0,
+		top_y - 0.15, bottom_y - 0.25, Caves.NO_CEILING, Caves.Rock.STONE, Caves.Rock.STONE])
+	return out

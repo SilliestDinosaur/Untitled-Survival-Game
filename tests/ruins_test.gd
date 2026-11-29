@@ -12,12 +12,14 @@ var _fails: Array[String] = []
 var _CG: GDScript
 var _GA: GDScript
 var _Progress: GDScript
+var _Caves: GDScript
 
 
 func _initialize() -> void:
 	_CG = load("res://scripts/world/chunk_generator.gd")
 	_GA = load("res://scripts/core/game_actions.gd")
 	_Progress = load("res://scripts/gameplay/progress.gd")
+	_Caves = load("res://scripts/world/caves.gd")
 	_main = load("res://scenes/main.tscn").instantiate()
 	root.add_child(_main)
 	_g = root.get_node("Game")
@@ -53,6 +55,27 @@ func _process(_d: float) -> bool:
 				if not keys.has("vault_chest_%d" % i):
 					missing += 1
 			_check(missing == 0, "every ruin and vault has a chest (%d missing)" % missing)
+			# Basements (new worlds): some ruins have one, carved out of the ground, its floor solid, its stair open
+			# to the air at the top, and its own chest.
+			var cellars: Array = gen.ruins.filter(func(r: Dictionary) -> bool: return r.has("basement"))
+			_check(cellars.size() >= 2, "some ruins have basements (%d)" % cellars.size())
+			var space := (root.get_world_3d() as World3D).direct_space_state
+			for ru: Dictionary in cellars:
+				var i: int = gen.ruins.find(ru)
+				var b: Dictionary = ru.basement
+				var frame := Transform3D(Basis(Vector3.UP, float(ru.yaw)), ru.pos)
+				var c: Vector2 = b.centre
+				var mid := frame * Vector3(c.x, float(b.floor) + 1.3, c.y)
+				_check(_Caves.void_distance(gen.caves, mid) < -0.5, "ruin %d's basement is dug out of the ground" % i)
+				var hit := space.intersect_ray(PhysicsRayQueryParameters3D.create(mid, mid - Vector3(0, 3, 0)))
+				_check(not hit.is_empty() and (hit.position as Vector3).y > frame.origin.y + float(b.floor) - 0.3,
+					"ruin %d's basement has a floor to stand on (%s)" % [i, str(hit.get("position", "nothing"))])
+				var fl: Dictionary = b.flight
+				var t: Vector2 = (fl.top as Vector2) + (fl.dir as Vector2) * 1.0
+				var near_top := frame * Vector3(t.x, float(fl.top_y) + 0.5, t.y)
+				_check(_Caves.void_distance(gen.caves, near_top) < 0.0, "ruin %d's basement stair is open where it starts down" % i)
+				_check(keys.has("ruin_chest_%d" % (100 + i)), "ruin %d's basement has its chest" % i)
+			# An older world has none (its ground stays as it was).
 			# Nothing on a ruin's ground (trees, rocks, bushes, clutter).
 			var on := 0
 			for ru: Dictionary in gen.ruins.slice(0, 6):

@@ -13,7 +13,7 @@ const OLD_WORLD_SIZE := 2048.0   ## Saves from before the island grew (no "world
 var WORLD_SIZE := NEW_WORLD_SIZE
 ## What a world's generation includes, so an old save's island never changes under it: 1 before ruins, 2 with them.
 ## Kept in the save (missing: 1) and sent to guests.
-const WORLD_V := 2
+const WORLD_V := 3   ## 2: ruins; 3: ruins with basements (carved into the ground)
 var world_v := WORLD_V
 const CHUNK_SIZE := 64.0     ## Terrain is streamed in square chunks of this size.
 const SEA_LEVEL := 0.0

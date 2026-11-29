@@ -561,6 +561,14 @@ static func _seal(gen: WorldGen, plan: Dictionary, origin: Vector3, step: float,
 		if absf(m.x - mid.x) < span and absf(m.z - mid.y) < span:
 			mouths.append(Vector2(m.x, m.z))
 	var free := Caves.MOUTH_R + MOUTH_FREE
+	# And the ruins' cellar stairs (see Ruins.dig): their shafts open to the air all along the stair.
+	var hatches: Array = []
+	for h: Array in plan.get("hatches", []):
+		var ha: Vector2 = h[0]
+		var hb: Vector2 = h[1]
+		var h_reach := float(h[2]) + span
+		if minf(absf(ha.x - mid.x), absf(hb.x - mid.x)) < h_reach and minf(absf(ha.y - mid.y), absf(hb.y - mid.y)) < h_reach:
+			hatches.append(h)
 	for k in nz:
 		for i in nx:
 			var top := hs[k * nx + i] - up
@@ -573,6 +581,15 @@ static func _seal(gen: WorldGen, plan: Dictionary, origin: Vector3, step: float,
 					dm = minf(dm, w.distance_squared_to(m))
 				# Open at the mouth; the rock closes in over the next few metres.
 				top += (1.0 - clampf((sqrt(dm) - free) / MOUTH_RAMP, 0.0, 1.0)) * 60.0
+			if not hatches.is_empty():
+				var w := Vector2(origin.x + (i - PAD) * step, origin.z + (k - PAD) * step)
+				for h: Array in hatches:
+					var ha: Vector2 = h[0]
+					var ab: Vector2 = (h[1] as Vector2) - ha
+					var t := clampf((w - ha).dot(ab) / maxf(ab.length_squared(), 0.0001), 0.0, 1.0)
+					if w.distance_to(ha + ab * t) < float(h[2]):
+						top += 60.0
+						break
 			seal[k * nx + i] = top
 	return seal
 
