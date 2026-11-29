@@ -1,0 +1,9 @@
+Godot Engine v4.5.1.stable.official.f62fdbde1 - https://godotengine.org
+
+Shader warm-up: 56 materials
+  ok   hosting
+HOST lan code: AFAC-ADY
+  FAIL registered with the meeting server
+HOST RESULT: FAIL
+WARNING: ObjectDB instances leaked at exit (run with --verbose for details).
+     at: cleanup (core/object/object.cpp:2514)

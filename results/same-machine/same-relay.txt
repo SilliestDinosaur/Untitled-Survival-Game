@@ -1,0 +1,7 @@
+  (joining by code  through 3.139.2.153:8890, relay only)
+  guest   ok   connecting to the host
+  guest   FAIL never finished joining
+  host    ok   hosting
+  host    FAIL registered with the meeting server
+CLIENT RESULT: FAIL
+HOST RESULT: FAIL
