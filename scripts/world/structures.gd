@@ -13,6 +13,10 @@ const FIRE_FX := {
 	"wall_torch": [Vector3(0, 0.44, 0.29), 0.32, Vector3(0, 0.25, 0)],
 }
 const FIRE_FX_RANGE := 55.0
+## Decor that stands outdoors and tall enough to throw a shadow worth having; the rest throws none.
+const SHADOW_DECOR := ["lantern_post", "standing_torch", "banner", "brazier"]
+const DECOR_SEEN := 70.0
+const PIECE_SEEN := 450.0
 var _corners := {}  # wall corners -> the wall pieces ending there (StructureModels.corner_index), for butt joints
 var _mat: ShaderMaterial
 var _glow_mat: StandardMaterial3D
@@ -362,6 +366,13 @@ func _make(st: Dictionary) -> Node3D:
 	elif st.kind == "campfire":
 		# Its light sits inside the log teepee: the logs would throw hard spokes of shadow across the ground.
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	elif GameActions.is_decor(st.kind) and not st.kind in SHADOW_DECOR:
+		# Furniture and small things: mostly indoors, under a roof's shadow already (and a big base has hundreds).
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# Not drawn past where they'd show: furniture and small things a stone's throw off, the building itself further.
+	mi.visibility_range_end = DECOR_SEEN if GameActions.is_decor(st.kind) else PIECE_SEEN
+	mi.visibility_range_end_margin = 4.0
+	mi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
 	root.add_child(mi)
 	if model.get("glass") != null:   # a window's pane: see-through, and no shadow
 		var gl := MeshInstance3D.new()

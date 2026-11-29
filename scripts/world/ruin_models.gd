@@ -9,6 +9,7 @@ extends Node3D
 ## Built in each ruin's own frame: x across, z back to front (the stair is at -z), y up from the ground at its middle.
 
 const SEEN := 460.0
+const INNER_SEEN := 140.0   ## furnishings and cellars (see _inner)
 
 var _mat: Material
 var _box := BoxMesh.new()   ## one unit box, scaled for every block (its arrays are made once)
@@ -26,6 +27,7 @@ var _rough := false
 var _arch := false
 var _round_cols := true
 var _dim := 1.0   ## how much open sky the stones being laid see (their vertex alpha: the painted shader's sky_seen)
+var _inner: MeshKit = null   ## what's inside a ruin (furnishings, its basement): drawn near, casting no shadow
 var _block_n := 0   ## blocks laid so far (each sits a hair higher or lower than the last: see _block)
 
 
@@ -45,6 +47,7 @@ func build(list: Array) -> void:
 		_shapes.transform = _frame
 		add_child(_shapes)
 		var kit := MeshKit.new(int(ru.seed))
+		_inner = MeshKit.new(int(ru.seed) + 3)
 		_keep = []
 		if ru.has("basement"):
 			var bfl: Dictionary = ru.basement.flight
@@ -70,13 +73,22 @@ func build(list: Array) -> void:
 		else:
 			chest = _watchtower(kit, ru.size, rng)
 		if ru.has("basement"):
-			_basement(kit, ru, i)
+			_basement(_inner, ru, i)
 		_chest(kit, chest, i)
 		var mi := MeshInstance3D.new()
 		mi.mesh = kit.commit(_mat)
 		mi.transform = _frame
 		mi.visibility_range_end = SEEN
 		add_child(mi)
+		# Its insides and its cellar: no sun reaches them (no shadows to cast), and they're only seen up close.
+		if not _inner.is_empty():
+			var imi := MeshInstance3D.new()
+			imi.mesh = _inner.commit(_mat)
+			imi.transform = _frame
+			imi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			imi.visibility_range_end = INNER_SEEN
+			add_child(imi)
+		_inner = null
 
 
 ## Which kind of temple a temple ruin of a newer world is built as ("plinth": an old temple on its plinth; "complex":
@@ -1930,7 +1942,7 @@ func _prefab(kind: String) -> Array:
 ## A prop set down at `xf` (the frame), as dim as the place it's in (_dim); its glowing parts into `glow`.
 func _prop(kit: MeshKit, glow: MeshKit, kind: String, xf: Transform3D) -> void:
 	var pf := _prefab(kind)
-	kit.append_kit(pf[0], xf, _dim)
+	(_inner if _inner else kit).append_kit(pf[0], xf, _dim)   # (with the ruin's insides: see _inner)
 	if glow and not (pf[1] as MeshKit).is_empty():
 		glow.append_kit(pf[1], xf)
 
