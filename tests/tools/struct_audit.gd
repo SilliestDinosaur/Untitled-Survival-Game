@@ -17,7 +17,10 @@ func _run() -> void:
 	var mat: Material = ArtStyle.painted({"brush_strength": 0.1, "rim_amount": 0.3})
 	var total_bad := 0
 	print("--- ruins (%d)" % gen.ruins.size())
+	var only := OS.get_environment("ONLY").split(",") if OS.get_environment("ONLY") != "" else PackedStringArray()
 	for i in gen.ruins.size():
+		if not only.is_empty() and not str(i) in only:
+			continue
 		var ru: Dictionary = gen.ruins[i]
 		var node = RuinModels.new()
 		root.add_child(node)
@@ -45,6 +48,20 @@ func _run() -> void:
 		node.build([lm])
 		total_bad += _report("landmark %d %s" % [i, lm.kind], node, (Time.get_ticks_usec() - t) / 1000.0)
 		node.queue_free()
+	print("--- ruin props")
+	var rm = RuinModels.new()
+	root.add_child(rm)
+	for kind: String in ["rack", "shield", "bedroll", "sack", "hearth", "beacon", "dice", "firewood", "cell", "chains", "wine_rack", "table", "chair", "crate", "barrel", "shelf", "wall_torch"]:
+		var pf: Array = rm._prefab(kind)
+		var copy := MeshKit.new(0)
+		copy.append_kit(pf[0], Transform3D.IDENTITY)
+		var mesh := copy.commit(mat)
+		var rep := _check(mesh, OS.get_environment("VERBOSE") != "", kind)
+		var z := _zfight(mesh, OS.get_environment("VERBOSE") != "")
+		var bad: int = rep.inverted + rep.degenerate + rep.nan + z
+		total_bad += bad
+		print("%-34s tris %6d  inverted %3d  degenerate %3d  zfight %3d %s" % [kind, rep.tris, rep.inverted, rep.degenerate, z, "" if bad == 0 else "  !"])
+	rm.queue_free()
 	print("--- stations, as placed")
 	for kind: String in ["campfire", "workbench", "forge"]:
 		var model: Dictionary = StructureModels.get_model(kind, mat, mat)
@@ -75,11 +92,11 @@ func _report(label: String, node: Node, ms: float) -> int:
 		if n is MeshInstance3D and (n as MeshInstance3D).mesh is ArrayMesh:
 			var m: ArrayMesh = (n as MeshInstance3D).mesh
 			meshes += 1
-			var rep := _check(m, false, label)
+			var rep := _check(m, OS.get_environment("VERBOSE") != "", label)
 			tris += int(rep.tris)
 			inverted += int(rep.inverted)
 			degenerate += int(rep.degenerate) + int(rep.nan)
-			z += _zfight(m, false)
+			z += _zfight(m, OS.get_environment("VERBOSE") != "")
 		elif n is CollisionShape3D:
 			shapes += 1
 		elif n is Light3D:
@@ -99,13 +116,13 @@ func _base(g: Node) -> void:
 	var cell := 3.0
 	var y := spawn.y + 0.3
 	var o := Vector3(snappedf(spawn.x, cell), y, snappedf(spawn.z, cell))
-	var count := 0
+	var count := [0]
 	var add := func(kind: String, p: Vector3, yaw: float, level := 0) -> void:
 		var id: String = g.new_entity_id("s")
 		g.structures[id] = {"id": id, "kind": kind, "pos": [p.x, p.y, p.z], "yaw": yaw, "level": level, "built": 1.0, "hp": 100.0, "max_hp": 100.0, "spent": {}}
 		if kind.ends_with("door"):
 			g.structures[id]["open"] = false
-		count += 1
+		count[0] += 1
 	var walls := ["wood_wall", "wall", "stone_wall", "wood_window", "window_wall"]
 	var decor := ["table", "chair", "bed", "shelf", "barrel", "crate", "chest", "standing_torch", "brazier", "rug"]
 	for i in n:
@@ -150,5 +167,5 @@ func _base(g: Node) -> void:
 			bodies += 1
 		elif nd is Light3D:
 			lights += 1
-	print("--- base: %d structures (%dx%d rooms)" % [count, n, n])
+	print("--- base: %d structures (%dx%d rooms)" % [count[0], n, n])
 	print("shown in %.1f ms  meshes %d  tris %d  bodies %d  shapes %d  lights %d" % [ms, meshes, tris, bodies, shapes, lights])

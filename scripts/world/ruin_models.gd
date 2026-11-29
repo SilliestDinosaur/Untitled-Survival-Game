@@ -26,6 +26,7 @@ var _rough := false
 var _arch := false
 var _round_cols := true
 var _dim := 1.0   ## how much open sky the stones being laid see (their vertex alpha: the painted shader's sky_seen)
+var _block_n := 0   ## blocks laid so far (each sits a hair higher or lower than the last: see _block)
 
 
 func build(list: Array) -> void:
@@ -163,6 +164,12 @@ func _block(kit: MeshKit, size: Vector3, xf: Transform3D, col: Color, moss := 0.
 	top.a = _dim
 	# (The colour is asked for at each corner already placed: its top corners are the ones above the middle.)
 	var mid_y := xf.origin.y
+	# Each block a hair up or down, block by block (a few millimetres): where two walls' courses overlap at a
+	# corner, their faces never lie in one plane and flicker (the parts' own nudges repeat in a mesh this big).
+	# (Steps bigger than the nudges' whole range, so the two never cancel out; under a centimetre either way, inside
+	# the courses' gaps.)
+	_block_n += 1
+	xf.origin.y += float((_block_n * 4) % 9 - 4) * 0.0019
 	kit.add_primitive(_box, Transform3D(xf.basis.scaled_local(size), xf.origin), c, 0.0, 0.05, null,
 		func(p: Vector3) -> Color: return top if p.y > mid_y + 0.01 else c)
 
@@ -1966,7 +1973,7 @@ static func _bedroll_model(k: MeshKit, rng: RandomNumberGenerator) -> void:
 
 
 static func _sack_model(k: MeshKit, rng: RandomNumberGenerator) -> void:
-	k.add_primitive(MeshKit.sphere(0.24, 10, 7), Transform3D(Basis.from_scale(Vector3(1.0, 1.15, 0.85)), Vector3(0, 0.26, 0)), CANVAS, 0.12, 0.08)
+	k.add_primitive(MeshKit.sphere(0.24, 10, 7), Transform3D(Basis.from_scale(Vector3(1.0, 1.15, 0.85)), Vector3(0, 0.26, 0)), CANVAS, 0.05, 0.08)
 	k.loft([Vector3(0, 0.5, 0), Vector3(0, 0.6, 0)], [0.08, 0.05], 7, CANVAS.darkened(0.2))
 	k.add_primitive(MeshKit.cylinder(0.06, 0.06, 0.03, 8), Transform3D(Basis(), Vector3(0, 0.52, 0)), Color(0.5, 0.4, 0.26), 0.0, 0.0)
 
@@ -1977,7 +1984,7 @@ static func _hearth_model(k: MeshKit, _g: MeshKit, rng: RandomNumberGenerator) -
 	var stone := Color(0.5, 0.48, 0.45)
 	for i in 10:
 		var a := TAU * i / 10.0
-		k.add_primitive(MeshKit.sphere(0.13, 6, 4), Transform3D(Basis(Vector3.UP, a).scaled(Vector3(1.2, 0.7, 1.0)), Vector3(cos(a) * 0.46, 0.05, sin(a) * 0.46)), stone.lightened(rng.randf_range(-0.08, 0.08)), 0.2, 0.04)
+		k.add_primitive(MeshKit.sphere(0.13, 6, 4), Transform3D(Basis(Vector3.UP, a).scaled(Vector3(1.2, 0.7, 1.0)), Vector3(cos(a) * 0.46, 0.05, sin(a) * 0.46)), stone.lightened(rng.randf_range(-0.08, 0.08)), 0.06, 0.04)
 	k.add_primitive(MeshKit.cylinder(0.38, 0.4, 0.04, 12), Transform3D(Basis(), Vector3(0, 0.02, 0)), Color(0.3, 0.29, 0.28), 0.0, 0.06)
 	for s in [-1.0, 1.0]:
 		k.loft([Vector3(-0.28, 0.08, s * 0.07), Vector3(0.28, 0.09, -s * 0.05)], [0.055, 0.045], 6, Color(0.1, 0.09, 0.08))
